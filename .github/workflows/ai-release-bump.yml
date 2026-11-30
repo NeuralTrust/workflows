@@ -10,7 +10,10 @@
 # Job graph:
 #   bump ──► resolve-image ──► scan ──► publish
 #            (opt-in)          (opt-in)  tag + Release + version files
-#                                         └──► notify-failure (Slack + reason)
+#                                         ├──► notify-failure (Slack + reason)
+#                                         └──► notify-degraded (Slack: the bump
+#                                              could not be classified and fell
+#                                              back to default_bump)
 #
 # `bump` only COMPUTES the next version. Nothing is tagged, committed or
 # published until the optional image-scan gate has passed, so a vulnerable
@@ -197,7 +200,7 @@ on:
         description: 'GCP service account email for WIF (required when image_scan_enabled)'
       SLACK_WEBHOOK_URL:
         required: false
-        description: 'Slack Incoming Webhook URL. Used only when release creation fails.'
+        description: 'Slack Incoming Webhook URL. Used when release creation fails, or when a release ships with the default bump because classification failed.'
     outputs:
       new_version:
         description: 'The new version tag (e.g., v1.2.3)'
@@ -225,6 +228,7 @@ jobs:
       new_version: ${{ steps.version.outputs.new_version }}
       bump_type: ${{ steps.ai.outputs.bump_type }}
       reason: ${{ steps.ai.outputs.reason }}
+      degraded: ${{ steps.ai.outputs.degraded }}
       previous_version: ${{ steps.latest-tag.outputs.tag }}
       commit_log: ${{ steps.commits.outputs.log }}
 
@@ -338,6 +342,20 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
+          # Every fallback goes through here: the release still ships with
+          # default_bump, but the cause is an error annotation, a `degraded`
+          # output (release-notes notice + notify-degraded Slack post), never a
+          # silent warning. The provider's raw error text is not logged: it can
+          # echo part of the API key into logs that are public in public repos.
+          fallback() {
+            local cause="$1"
+            echo "::error::Version bump not classified (${cause}); defaulting to ${{ inputs.default_bump }}"
+            echo "bump_type=${{ inputs.default_bump }}" >> "$GITHUB_OUTPUT"
+            write_output "reason" "automatic classification unavailable, defaulting to ${{ inputs.default_bump }}"
+            write_output "degraded" "$cause"
+            exit 0
+          }
+
           # Scratch files live under RUNNER_TEMP (outside the repo) so they are
           # never picked up by the `git add .` in the later commit step.
           REQUEST_JSON="${RUNNER_TEMP}/request.json"
@@ -384,18 +402,20 @@ jobs:
           PY
 
           # Call OpenAI API
-          RESPONSE=$(curl -s https://api.openai.com/v1/chat/completions \
+          [ -n "$OPENAI_API_KEY" ] || fallback "OPENAI_API_KEY is not set"
+
+          RESPONSE_JSON="${RUNNER_TEMP}/response.json"
+          HTTP_STATUS=$(curl -s -o "$RESPONSE_JSON" -w '%{http_code}' \
+            https://api.openai.com/v1/chat/completions \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $OPENAI_API_KEY" \
-            -d @"$REQUEST_JSON")
+            -d @"$REQUEST_JSON") || HTTP_STATUS="000"
+          RESPONSE=$(cat "$RESPONSE_JSON" 2>/dev/null || true)
 
-          # Check for API errors
-          if echo "$RESPONSE" | jq -e '.error' > /dev/null 2>&1; then
-            ERROR=$(echo "$RESPONSE" | jq -r '.error.message')
-            echo "::warning::OpenAI API error: $ERROR — defaulting to ${{ inputs.default_bump }}"
-            echo "bump_type=${{ inputs.default_bump }}" >> "$GITHUB_OUTPUT"
-            write_output "reason" "OpenAI API error, defaulting to ${{ inputs.default_bump }}"
-            exit 0
+          # Check for API errors: log the status and the error code, not the message.
+          if [ "$HTTP_STATUS" != "200" ] || echo "$RESPONSE" | jq -e '.error' > /dev/null 2>&1; then
+            CODE=$(echo "$RESPONSE" | jq -r '.error.code // .error.type // "none"' 2>/dev/null || echo "none")
+            fallback "OpenAI API HTTP ${HTTP_STATUS}, error code ${CODE:-none}"
           fi
 
           # Extract the classification
@@ -405,17 +425,11 @@ jobs:
           # empty content, which would otherwise be reported as invalid JSON.
           if [ -z "${AI_RESPONSE//[[:space:]]/}" ]; then
             FINISH_REASON=$(echo "$RESPONSE" | jq -r '.choices[0].finish_reason // "unknown"')
-            echo "::warning::Empty AI response (finish_reason=${FINISH_REASON}) — defaulting to ${{ inputs.default_bump }}"
-            echo "bump_type=${{ inputs.default_bump }}" >> "$GITHUB_OUTPUT"
-            write_output "reason" "Empty AI response, defaulting to ${{ inputs.default_bump }}"
-            exit 0
+            fallback "empty model response, finish_reason=${FINISH_REASON}"
           fi
 
           if ! echo "$AI_RESPONSE" | jq empty 2>/dev/null; then
-            echo "::warning::Invalid AI response — defaulting to ${{ inputs.default_bump }}"
-            echo "bump_type=${{ inputs.default_bump }}" >> "$GITHUB_OUTPUT"
-            write_output "reason" "Invalid AI response, defaulting to ${{ inputs.default_bump }}"
-            exit 0
+            fallback "model response is not JSON"
           fi
 
           BUMP_TYPE=$(echo "$AI_RESPONSE" | jq -r '.bump')
@@ -425,9 +439,7 @@ jobs:
           case "$BUMP_TYPE" in
             major|minor|patch) ;;
             *)
-              echo "::warning::Invalid bump type '$BUMP_TYPE' — defaulting to ${{ inputs.default_bump }}"
-              BUMP_TYPE="${{ inputs.default_bump }}"
-              REASON="Invalid AI classification, defaulting to ${{ inputs.default_bump }}"
+              fallback "model returned an invalid bump type"
               ;;
           esac
 
@@ -889,6 +901,7 @@ jobs:
           VERSION: ${{ needs.bump.outputs.new_version }}
           BUMP: ${{ needs.bump.outputs.bump_type }}
           REASON: ${{ needs.bump.outputs.reason }}
+          DEGRADED: ${{ needs.bump.outputs.degraded }}
           PREVIOUS: ${{ needs.bump.outputs.previous_version }}
           VERSION_COMMIT_SHA: ${{ steps.commit-version.outputs.sha }}
           SCANNED_IMAGE: ${{ needs.resolve-image.outputs.image_ref }}
@@ -905,8 +918,15 @@ jobs:
           # publish-chart.yml) append Container images + Installation after this.
           # Scratch files under RUNNER_TEMP so they never enter a commit.
           RELEASE_NOTES="${RUNNER_TEMP}/release_notes.md"
+          NOTICE=""
+          if [ -n "$DEGRADED" ]; then
+            NOTICE="> [!WARNING]
+          > The version bump was not classified automatically, so this release defaulted to **${BUMP}**. Check the commits below for new features or breaking changes before upgrading."
+          fi
           cat > "$RELEASE_NOTES" << EOF
           ## What changed
+
+          ${NOTICE}
 
           **${BUMP} release** — ${REASON}
 
@@ -933,6 +953,7 @@ jobs:
             echo "- **Version:** \`${VERSION}\`"
             echo "- **Bump:** ${BUMP}"
             echo "- **Reason:** ${REASON}"
+            [ -n "${DEGRADED}" ] && echo "- **:warning: Bump not classified:** ${DEGRADED}"
             echo "- **Previous:** \`${PREVIOUS:-none}\`"
             if [ -n "${SCANNED_IMAGE}" ]; then
               echo "- **Scanned image:** \`${SCANNED_IMAGE}\` (\`${SCANNED_LABEL}\`, passed the blocking Trivy gate)"
@@ -1043,6 +1064,76 @@ jobs:
                       "fields": [
                         {"type": "mrkdwn", "text": ("*Version:*\n`" + $version + "`")},
                         {"type": "mrkdwn", "text": ("*Actor:*\n" + $actor)},
+                        {"type": "mrkdwn", "text": ("*Workflow:*\n<" + $url + "|View Run>")}
+                      ]
+                    }
+                  ]
+                }]
+              }'
+            )" || echo "::warning::Slack notification failed"
+
+  # ============================================================================
+  # Job 6: Slack + summary when a release shipped with the default bump
+  # ============================================================================
+  # A release whose bump could not be classified still ships (delivery never
+  # waits on the classifier), but someone has to look: the version may be too
+  # low for the features or breaking changes it carries, and the cause (an
+  # expired key, a model change) keeps failing every release until fixed.
+  notify-degraded:
+    name: Notify Unclassified Bump
+    needs: [bump, publish]
+    if: |
+      always() &&
+      inputs.dry_run == false &&
+      needs.bump.outputs.degraded != '' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Notify Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          VERSION: ${{ needs.bump.outputs.new_version }}
+          BUMP: ${{ needs.bump.outputs.bump_type }}
+          CAUSE: ${{ needs.bump.outputs.degraded }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          echo "::error::Release ${VERSION} shipped as ${BUMP} without classification: ${CAUSE}"
+
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::warning::No Slack webhook configured; the unclassified bump was not posted to Slack."
+            exit 0
+          fi
+
+          curl -sf "$SLACK_WEBHOOK_URL" \
+            -H 'Content-Type: application/json' \
+            -d "$(jq -n \
+              --arg repo "$REPO" \
+              --arg version "$VERSION" \
+              --arg bump "$BUMP" \
+              --arg cause "$CAUSE" \
+              --arg url "$RUN_URL" \
+              '{
+                "attachments": [{
+                  "color": "#f0ad4e",
+                  "blocks": [
+                    {
+                      "type": "section",
+                      "text": {
+                        "type": "mrkdwn",
+                        "text": (":warning: *Release shipped with the default bump* | `" + $repo + "` `" + $version + "` (" + $bump + ")")
+                      }
+                    },
+                    {
+                      "type": "section",
+                      "text": {"type": "mrkdwn", "text": ("*Cause:* " + $cause + "\nCheck whether the version should have been minor or major, and fix the cause: every release falls back until it is.")}
+                    },
+                    {
+                      "type": "section",
+                      "fields": [
                         {"type": "mrkdwn", "text": ("*Workflow:*\n<" + $url + "|View Run>")}
                       ]
                     }
