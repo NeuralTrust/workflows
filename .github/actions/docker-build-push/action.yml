@@ -64,7 +64,16 @@ inputs:
     description: GCP access token for Artifact Registry login and Docker build secrets.
     required: true
   app_version:
-    description: APP_VERSION build arg value.
+    description: >-
+      APP_VERSION build arg value. Every build passes a new value (the commit
+      SHA on deploy, the tag on release), so it also keeps OS package upgrades
+      fresh. Builds read cache from `<image>:cache` and `<image>:latest`, so a
+      `RUN apk upgrade` / `apt-get upgrade` layer is reused from an older build
+      and never sees fixes published since. Declare `ARG APP_VERSION` in the
+      final stage, before its upgrade RUN: a RUN after an ARG declaration
+      misses the cache whenever that ARG's value changes, even when the RUN
+      never references it. Put the upgrade late in the final stage, so the
+      layers after it are cheap to rebuild.
     required: true
   primary_tag:
     description: Primary Docker tag before optional prefix/suffix. Defaults to the commit SHA.
@@ -529,6 +538,12 @@ runs:
           echo
           echo "Fix the findings listed above, or set \`accept_vulnerability_risk: true\`"
           echo "on the calling workflow to push anyway and record the decision."
+          echo
+          echo "**OS packages whose fixed version the distribution already ships?** The"
+          echo "upgrade layer most likely came from the registry cache, built before the"
+          echo "fix was published. Declare \`ARG APP_VERSION\` in the final stage before"
+          echo "its \`apk upgrade\` / \`apt-get upgrade\` RUN, so that layer is rebuilt on"
+          echo "every build. See the \`app_version\` input of this action."
         } >> "$GITHUB_STEP_SUMMARY"
         exit 1
 
