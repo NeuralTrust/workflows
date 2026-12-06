@@ -112,7 +112,7 @@ page and badge show the current dev and prod state:
 
 | Workflow | Description |
 |----------|-------------|
-| [`smoke-test.yml`](#smoke-test) | Post-deploy verification: HTTP health polling and/or FluxCD rollout check |
+| [`smoke-test.yml`](#smoke-test) | Post-deploy verification: HTTP health polling, FluxCD rollout check, or Flux commit status |
 | [`e2e-playwright.yml`](#e2e-playwright) | Playwright E2E tests from the `e2e-tests` image + Allure reporting |
 
 ### Building Blocks
@@ -1111,20 +1111,29 @@ Python library repos follow a slightly different pattern from Docker-based servi
 
 ## Smoke Test
 
-**`smoke-test.yml`** — Post-deploy health check that polls a service endpoint waiting for the expected version. Designed for FluxCD/GitOps where deployment is async.
+**`smoke-test.yml`** — Post-deploy verification for FluxCD/GitOps, where a deploy lands asynchronously. Four modes:
+
+| Mode | Checks | Needs |
+|------|--------|-------|
+| `http` (default) | Polls a health endpoint until it reports `expected_version` | A runner that can reach the URL |
+| `gitops` | Flux Kustomization Ready on `expected_revision`, then `rollout status` of every Deployment/StatefulSet in the namespace | WIF secrets and a runner that can reach the GKE control plane |
+| `both` | `gitops`, then `http` | Both of the above |
+| `commit-status` | The commit status Flux's notification-controller posts on the applied commit | `statuses: read` only; no cluster access, works from hosted runners against private clusters |
+
+`commit-status` needs, on the cluster side, a notification-controller `Provider` of type `github` and an `Alert` with `eventSeverity: info` on the Kustomization. Flux names the status context `kustomization/<name>/<hash>`; the default `status_context_prefix` matches it.
 
 ### Outcomes
 
 | Result | What happened | Slack | Exit code |
 |--------|---------------|-------|-----------|
-| **SUCCESS** | New version detected within timeout | None (or green) | 0 |
-| **WARNING** | Service healthy but old version still running | Orange alert | 0 |
-| **PROBLEM** | Service not responding at all | Red alert | 1 |
+| **SUCCESS** | New version / revision verified within timeout | None (or green) | 0 |
+| **WARNING** | `http`: service healthy but old version still running. `commit-status`: no status on the commit (a newer commit was applied first, or the Alert is missing) | Orange alert | 0 |
+| **PROBLEM** | Service not responding, Flux not Ready on the revision, a rollout failed, or Flux reported `failure` | Red alert | 1 |
 
 ### Quick Start
 
 ```yaml
-# Smoke test after dev deploy
+# HTTP probe after dev deploy
 jobs:
   deploy:
     uses: NeuralTrust/workflows/.github/workflows/docker-build-deploy.yml@main
@@ -1147,19 +1156,52 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 
+```yaml
+# Worker on a private cluster: wait for the Flux commit status on the overlay commit
+  smoke-test:
+    needs: deploy
+    if: needs.deploy.outputs.overlay_commit_sha != ''
+    uses: NeuralTrust/workflows/.github/workflows/smoke-test.yml@main
+    permissions:
+      contents: read
+      statuses: read
+    with:
+      mode: commit-status
+      status_sha: ${{ needs.deploy.outputs.overlay_commit_sha }}
+      flux_kustomization: my-service
+      environment: dev
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+```
+
+`docker-build-deploy.yml` exposes `overlay_commit_sha`: the overlay commit it pushed (empty when nothing was pushed). Pass it as `status_sha`, or as `expected_revision` in `gitops` mode.
+
 ### Inputs
 
-| Input | Required | Default | Description |
-|-------|----------|---------|-------------|
-| `health_url` | Yes | — | URL to poll (must return 200 with version in body) |
-| `expected_version` | Yes | — | Version string to grep for (commit SHA or release tag) |
-| `timeout_minutes` | No | `10` | Max minutes to wait |
-| `poll_interval` | No | `30` | Seconds between polls |
-| `initial_delay` | No | `30` | Seconds to wait before first poll |
-| `environment` | No | `dev` | Environment name for notifications |
-| `service_name` | No | repo name | Service name for notifications |
+| Input | Modes | Default | Description |
+|-------|-------|---------|-------------|
+| `mode` | all | `http` | `http`, `gitops`, `both` or `commit-status` |
+| `health_url` | http, both | — | URL to poll (must return 200 with version in body). Required in those modes |
+| `expected_version` | http, both | — | Version string to grep for (commit SHA or release tag). Required in those modes |
+| `runner` | http, gitops, both | `ubuntu-latest` | Runner label for jobs that reach the service or cluster |
+| `timeout_minutes` | http, both | `10` | Max minutes to wait for the HTTP probe |
+| `poll_interval` | all | `30` | Seconds between polls |
+| `initial_delay` | all | `30` | Seconds to wait before the first poll |
+| `environment` | all | `dev` | Environment name for notifications |
+| `service_name` | all | repo name | Service name for notifications |
+| `flux_kustomization` | gitops, both, commit-status | — | Flux Kustomization name. Required for gitops/both; for commit-status it builds the default context prefix |
+| `flux_namespace` | gitops, both | `flux-system` | Namespace of the Kustomization object |
+| `workload_namespace` | gitops, both | `flux_kustomization` | Namespace whose rollouts are checked; `-` skips the rollout check |
+| `gke_cluster`, `gke_location`, `gcp_project_id` | gitops, both | — | Cluster to read. Required in those modes |
+| `flux_timeout_minutes` | gitops, both, commit-status | `10` | Max minutes to wait for Flux |
+| `expected_revision` | gitops, both | — | Commit SHA (7+ hex) the Kustomization must have applied before Ready=True counts. Without it, the previous revision's Ready=True passes |
+| `status_sha` | commit-status | — | Commit to read statuses from. Required in that mode |
+| `status_context_prefix` | commit-status | `kustomization/<flux_kustomization>/` | Status context prefix to match |
+| `status_repository` | commit-status | calling repo | `owner/repo` holding `status_sha` |
 
-### How It Works
+Secrets: `SLACK_WEBHOOK_URL` (optional, all modes); `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` (gitops, both).
+
+### How the HTTP probe works
 
 1. Waits `initial_delay` seconds (gives FluxCD time to detect the kustomization change)
 2. Polls `health_url` every `poll_interval` seconds
