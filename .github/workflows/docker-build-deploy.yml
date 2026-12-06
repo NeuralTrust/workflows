@@ -166,6 +166,14 @@ on:
         required: false
         description: 'Newline-separated BuildKit secrets (ID=VALUE), read in the Dockerfile with RUN --mount=type=secret,id=ID. Never stored in a layer, the image history or the cache. Use this for tokens and passwords.'
 
+    outputs:
+      overlay_commit_sha:
+        description: >
+          SHA of the overlay commit this run pushed, or empty when no commit was
+          pushed. Pass it to smoke-test.yml (status_sha or expected_revision) to
+          verify that the GitOps controller applied this exact commit.
+        value: ${{ jobs.update-kustomization.outputs.overlay_commit_sha }}
+
 concurrency:
   group: deploy-${{ github.ref }}
   cancel-in-progress: false
@@ -251,6 +259,9 @@ jobs:
     # overlay update. "Active" means the overlay commit landed; the cluster's
     # GitOps controller rolls it out after that.
     environment: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+
+    outputs:
+      overlay_commit_sha: ${{ steps.commit.outputs.sha }}
 
     permissions:
       contents: write
@@ -338,6 +349,7 @@ jobs:
           fi
 
       - name: Commit and push changes
+        id: commit
         uses: NeuralTrust/workflows/.github/actions/git-commit-push@main
         with:
           branch: ${{ github.ref_name }}
