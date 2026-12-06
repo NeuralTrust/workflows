@@ -19,6 +19,19 @@
 #                 for HTTP services: Flux confirms the rollout, the probe
 #                 confirms the served version.
 #
+#   mode: commit-status
+#                 Wait for the commit status that FluxCD's notification-
+#                 controller posts on the commit it applied (a Provider of type
+#                 `github` plus an Alert on the Kustomization). Needs no cluster
+#                 credentials and no network path to the cluster, so it works
+#                 from GitHub-hosted runners against private clusters. The
+#                 status follows the Kustomization's Ready condition, including
+#                 its healthChecks.
+#
+# In gitops mode, set `expected_revision` to the commit you pushed: without it
+# the check accepts the first Ready=True it sees, which is usually the previous
+# revision's, because Flux has not fetched the new commit yet.
+#
 # Outcomes:
 #   SUCCESS  - expected version verified (and/or Flux reconciled + Ready)
 #   WARNING  - service responding but still on the old version (Flux lag)
@@ -40,6 +53,24 @@
 #         gke_location: europe-west1
 #         gcp_project_id: dev-project-id
 #         workload_namespace: my-service
+#       secrets: inherit
+#
+# Usage (private cluster, no cluster access from CI - Flux commit status):
+#   jobs:
+#     deploy:
+#       uses: NeuralTrust/workflows/.github/workflows/docker-build-deploy.yml@main
+#       ...
+#     smoke-test:
+#       needs: deploy
+#       if: needs.deploy.outputs.overlay_commit_sha != ''
+#       uses: NeuralTrust/workflows/.github/workflows/smoke-test.yml@main
+#       permissions:
+#         contents: read
+#         statuses: read
+#       with:
+#         mode: commit-status
+#         status_sha: ${{ needs.deploy.outputs.overlay_commit_sha }}
+#         flux_kustomization: my-service
 #       secrets: inherit
 #
 # Usage (public HTTP service - probe only, as before):
@@ -81,8 +112,10 @@ on:
         description: >
           Verification mode: `http` (poll a health endpoint), `gitops` (verify the
           FluxCD Kustomization reconciled the new revision and workloads are
-          Ready), or `both` (gitops first, then http). Use `gitops` for services
-          with no HTTP route, such as Kafka workers and schedulers.
+          Ready), `both` (gitops first, then http), or `commit-status` (wait for
+          the commit status Flux posts on the applied commit; no cluster access).
+          Use `gitops` or `commit-status` for services with no HTTP route, such
+          as Kafka workers and schedulers.
         required: false
         type: string
         default: 'http'
@@ -173,10 +206,43 @@ on:
         type: string
         default: ''
       flux_timeout_minutes:
-        description: 'Max minutes to wait for Flux reconciliation and workload readiness.'
+        description: 'Max minutes to wait for Flux reconciliation and workload readiness (gitops and commit-status).'
         required: false
         type: number
         default: 10
+      expected_revision:
+        description: >
+          Commit SHA (7+ hex characters) the Kustomization must have applied
+          before the gitops check accepts Ready=True. Strongly recommended: pass
+          docker-build-deploy.yml's `overlay_commit_sha`. Empty keeps the old
+          behaviour (first Ready=True wins).
+        required: false
+        type: string
+        default: ''
+
+      # ======================================================================
+      # Flux commit status verification — mode: commit-status
+      # ======================================================================
+      status_sha:
+        description: >
+          Commit SHA to read statuses from (required for mode commit-status).
+          Pass docker-build-deploy.yml's `overlay_commit_sha`.
+        required: false
+        type: string
+        default: ''
+      status_context_prefix:
+        description: >
+          Prefix of the status context Flux posts. Flux names the context
+          `<kind>/<name>/<hash>`, so the default is
+          `kustomization/<flux_kustomization>/`.
+        required: false
+        type: string
+        default: ''
+      status_repository:
+        description: 'owner/repo holding status_sha. Defaults to the calling repository.'
+        required: false
+        type: string
+        default: ''
 
     secrets:
       SLACK_WEBHOOK_URL:
@@ -207,6 +273,7 @@ jobs:
     outputs:
       http_enabled: ${{ steps.check.outputs.http_enabled }}
       gitops_enabled: ${{ steps.check.outputs.gitops_enabled }}
+      status_enabled: ${{ steps.check.outputs.status_enabled }}
 
     steps:
       - name: Check mode inputs
@@ -219,15 +286,20 @@ jobs:
           GKE_CLUSTER: ${{ inputs.gke_cluster }}
           GKE_LOCATION: ${{ inputs.gke_location }}
           GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          STATUS_SHA: ${{ inputs.status_sha }}
+          STATUS_CONTEXT_PREFIX: ${{ inputs.status_context_prefix }}
         run: |
           set -euo pipefail
 
+          status=false
           case "$MODE" in
             http)   http=true;  gitops=false ;;
             gitops) http=false; gitops=true  ;;
             both)   http=true;  gitops=true  ;;
+            commit-status) http=false; gitops=false; status=true ;;
             *)
-              echo "::error::Unknown mode '${MODE}'. Use http, gitops or both."
+              echo "::error::Unknown mode '${MODE}'. Use http, gitops, both or commit-status."
               exit 1
               ;;
           esac
@@ -243,6 +315,22 @@ jobs:
             [ -n "$GKE_LOCATION" ] || missing="${missing} gke_location"
             [ -n "$GCP_PROJECT_ID" ] || missing="${missing} gcp_project_id"
           fi
+          if [ "$status" = "true" ]; then
+            [ -n "$STATUS_SHA" ] || missing="${missing} status_sha"
+            if [ -z "$FLUX_KUSTOMIZATION" ] && [ -z "$STATUS_CONTEXT_PREFIX" ]; then
+              missing="${missing} flux_kustomization|status_context_prefix"
+            fi
+          fi
+
+          hex_re='^[0-9a-fA-F]{7,40}$'
+          if [ -n "$EXPECTED_REVISION" ] && ! [[ "$EXPECTED_REVISION" =~ $hex_re ]]; then
+            echo "::error::expected_revision must be a commit SHA of 7 to 40 hex characters."
+            exit 1
+          fi
+          if [ -n "$STATUS_SHA" ] && ! [[ "$STATUS_SHA" =~ $hex_re ]]; then
+            echo "::error::status_sha must be a commit SHA of 7 to 40 hex characters."
+            exit 1
+          fi
 
           if [ -n "$missing" ]; then
             echo "::error::mode '${MODE}' requires:${missing}"
@@ -252,8 +340,9 @@ jobs:
           {
             echo "http_enabled=${http}"
             echo "gitops_enabled=${gitops}"
+            echo "status_enabled=${status}"
           } >> "$GITHUB_OUTPUT"
-          echo "mode=${MODE} (http=${http}, gitops=${gitops})"
+          echo "mode=${MODE} (http=${http}, gitops=${gitops}, commit-status=${status})"
 
   # ============================================================================
   # Job 2: GitOps verification — Flux reconciled + workloads Ready
@@ -299,6 +388,7 @@ jobs:
           TIMEOUT_MINUTES: ${{ inputs.flux_timeout_minutes }}
           POLL_INTERVAL: ${{ inputs.poll_interval }}
           INITIAL_DELAY: ${{ inputs.initial_delay }}
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
         run: |
           set -uo pipefail
 
@@ -309,10 +399,15 @@ jobs:
           sleep "$INITIAL_DELAY"
 
           # Flux sets Ready=True with a message naming the applied revision once
-          # the Kustomization has been applied successfully.
+          # the Kustomization has been applied successfully. lastAppliedRevision
+          # reads `<branch>@sha1:<sha>`; with expected_revision set, a Ready=True
+          # for any other revision (the previous deploy) does not count.
           echo "::group::Waiting for Kustomization/${KUSTOMIZATION} to be Ready"
           ELAPSED=0
           READY=""
+          REVISION=""
+          REVISION_OK=true
+          [ -n "$EXPECTED_REVISION" ] && REVISION_OK=false
           while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
             READY=$(kubectl get kustomization "$KUSTOMIZATION" -n "$FLUX_NS" \
               -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "")
@@ -323,7 +418,15 @@ jobs:
 
             echo "[$((ELAPSED / 60))m$((ELAPSED % 60))s] Ready=${READY:-unknown} revision=${REVISION:-none} ${MSG}"
 
-            if [ "$READY" = "True" ]; then
+            REVISION_OK=true
+            if [ -n "$EXPECTED_REVISION" ]; then
+              case "$REVISION" in
+                *"sha1:${EXPECTED_REVISION}"*) ;;
+                *) REVISION_OK=false ;;
+              esac
+            fi
+
+            if [ "$READY" = "True" ] && [ "$REVISION_OK" = "true" ]; then
               break
             fi
             sleep "$POLL_INTERVAL"
@@ -331,8 +434,8 @@ jobs:
           done
           echo "::endgroup::"
 
-          if [ "$READY" != "True" ]; then
-            DETAIL="Kustomization ${KUSTOMIZATION} not Ready after ${TIMEOUT_MINUTES}min (Ready=${READY:-unknown})"
+          if [ "$READY" != "True" ] || [ "$REVISION_OK" != "true" ]; then
+            DETAIL="Kustomization ${KUSTOMIZATION} not Ready on the expected revision after ${TIMEOUT_MINUTES}min (Ready=${READY:-unknown}, revision=${REVISION:-none}, expected=${EXPECTED_REVISION:-any})"
             echo "::error::${DETAIL}"
             kubectl describe kustomization "$KUSTOMIZATION" -n "$FLUX_NS" || true
             {
@@ -473,6 +576,157 @@ jobs:
 
       - name: Fail on unsuccessful rollout
         if: steps.flux.outputs.result != 'success'
+        run: exit 1
+
+  # ============================================================================
+  # Job 2b: Flux commit status — no cluster access needed
+  # ============================================================================
+  # Flux's notification-controller (Provider type `github` + an Alert on the
+  # Kustomization) posts a commit status on the commit it applied. Its state
+  # follows the Kustomization's Ready condition, health checks included. This
+  # job only reads that status through the GitHub API, so it runs on a hosted
+  # runner even when the cluster's control plane is private.
+  #
+  # No status for this commit by the timeout means Flux never applied it: a
+  # newer commit landed first, or the Alert/Provider is missing. That is a
+  # WARNING, not a PROBLEM, and does not fail the job.
+  commit-status:
+    name: Verify Flux Commit Status
+    needs: validate
+    if: needs.validate.outputs.status_enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    outputs:
+      result: ${{ steps.status.outputs.result }}
+      detail: ${{ steps.status.outputs.detail }}
+
+    permissions:
+      contents: read
+      statuses: read
+
+    steps:
+      - name: Wait for the Flux commit status
+        id: status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS_SHA: ${{ inputs.status_sha }}
+          STATUS_REPO: ${{ inputs.status_repository || github.repository }}
+          CONTEXT_PREFIX: ${{ inputs.status_context_prefix }}
+          KUSTOMIZATION: ${{ inputs.flux_kustomization }}
+          TIMEOUT_MINUTES: ${{ inputs.flux_timeout_minutes }}
+          POLL_INTERVAL: ${{ inputs.poll_interval }}
+          INITIAL_DELAY: ${{ inputs.initial_delay }}
+        run: |
+          set -uo pipefail
+
+          PREFIX="${CONTEXT_PREFIX:-kustomization/${KUSTOMIZATION}/}"
+          TIMEOUT=$(( TIMEOUT_MINUTES * 60 ))
+          ELAPSED=0
+          STATE=""
+          DESC=""
+
+          echo "Waiting ${INITIAL_DELAY}s for Flux to notice the new revision..."
+          sleep "$INITIAL_DELAY"
+
+          echo "::group::Waiting for a '${PREFIX}*' status on ${STATUS_REPO}@${STATUS_SHA}"
+          while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
+            # Statuses come newest first; take the newest one in our context.
+            LATEST=$(gh api "repos/${STATUS_REPO}/commits/${STATUS_SHA}/statuses?per_page=100" 2>/dev/null \
+              | jq -r --arg p "$PREFIX" \
+                '[.[] | select(.context | startswith($p))] | first // empty | [.state, (.description // "")] | @tsv' \
+                2>/dev/null || echo "")
+            STATE=$(printf '%s' "$LATEST" | cut -f1)
+            DESC=$(printf '%s' "$LATEST" | cut -f2-)
+
+            echo "[$((ELAPSED / 60))m$((ELAPSED % 60))s] state=${STATE:-none} ${DESC}"
+
+            case "$STATE" in
+              success|failure|error) break ;;
+            esac
+            sleep "$POLL_INTERVAL"
+            ELAPSED=$((ELAPSED + POLL_INTERVAL))
+          done
+          echo "::endgroup::"
+
+          case "$STATE" in
+            success)
+              RESULT=success
+              DETAIL="Flux applied ${STATUS_SHA:0:12} and reported Ready (${DESC})"
+              ;;
+            failure|error)
+              RESULT=problem
+              DETAIL="Flux reported ${STATE} for ${STATUS_SHA:0:12}: ${DESC}"
+              echo "::error::${DETAIL}"
+              ;;
+            *)
+              RESULT=warning
+              DETAIL="No '${PREFIX}*' status on ${STATUS_SHA:0:12} after ${TIMEOUT_MINUTES}min (state=${STATE:-none}). A newer commit may have been applied first, or the Flux Alert/Provider is missing."
+              echo "::warning::${DETAIL}"
+              ;;
+          esac
+
+          DELIM="EOF_$(openssl rand -hex 8)"
+          {
+            echo "result=${RESULT}"
+            echo "detail<<${DELIM}"
+            echo "${DETAIL}"
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          RESULT: ${{ steps.status.outputs.result }}
+          DETAIL: ${{ steps.status.outputs.detail }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          {
+            echo "## Flux Commit Status (${ENVIRONMENT})"
+            echo ""
+            echo "- **Result:** ${RESULT:-unknown}"
+            echo "- **Detail:** ${DETAIL:-no detail}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send Slack notification
+        if: always() && steps.status.outputs.result != 'success'
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RESULT: ${{ steps.status.outputs.result }}
+          DETAIL: ${{ steps.status.outputs.detail }}
+          SERVICE: ${{ inputs.service_name || github.repository }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "No Slack webhook configured, skipping notification"
+            exit 0
+          fi
+          if [ "$RESULT" = "warning" ]; then COLOR="#ffc107"; TITLE=":warning: *Flux Commit Status: no status*"; else COLOR="#dc3545"; TITLE=":rotating_light: *Flux Commit Status FAILED*"; fi
+
+          curl -sf "$SLACK_WEBHOOK_URL" \
+            -H 'Content-Type: application/json' \
+            -d "$(jq -n \
+              --arg color "$COLOR" \
+              --arg title "$TITLE" \
+              --arg service "$SERVICE" \
+              --arg env "$ENVIRONMENT" \
+              --arg detail "${DETAIL:-the commit status step did not complete}" \
+              --arg run_url "$RUN_URL" \
+              '{
+                "attachments": [{
+                  "color": $color,
+                  "blocks": [
+                    {"type": "section", "text": {"type": "mrkdwn", "text": ($title + " | `" + $service + "` (" + $env + ")")}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": $detail}},
+                    {"type": "section", "fields": [{"type": "mrkdwn", "text": ("*Workflow:*\n<" + $run_url + "|View Run>")}]}
+                  ]
+                }]
+              }'
+            )" || echo "::warning::Slack notification failed"
+
+      - name: Fail on a failed rollout
+        if: steps.status.outputs.result == 'problem' || steps.status.outputs.result == ''
         run: exit 1
 
   # ============================================================================
