@@ -1,0 +1,167 @@
+# ==============================================================================
+# Reusable Workflow: Sync main back into develop
+# ==============================================================================
+# The release flow only runs one way: develop -> main. Anything that lands on
+# main without coming from develop stays there: a hotfix merged straight to
+# main, the release bot's `chore: bump version` / changelog commits, and the
+# prod overlay commits written by the release workflows. While develop lacks
+# those commits:
+#
+#   - the next develop -> main promote PR loses its approvals ("The merge-base
+#     changed after approval.") every time main moves, and
+#   - release-promote.yml sees the released tree differ from the dev image's
+#     tree and rebuilds instead of promoting (see "Why a promote can become a
+#     rebuild" in the README).
+#
+# This workflow runs after every push to main. When main holds at least one
+# non-merge commit that develop does not (a hotfix, a bot commit), it opens a
+# pull request `main` -> `develop`, or leaves the open one in place: its head
+# IS main, so it already shows every new commit. A push that only adds the
+# develop -> main promote merge commit opens nothing.
+#
+# Merge the sync PR with "Create a merge commit", never squash: a squash gives
+# develop new SHAs for main's commits and the drift comes straight back.
+#
+# If the sync PR has conflicts, they cannot be resolved on `main` itself.
+# Resolve them on a side branch cut from develop (merge origin/main into it),
+# open that branch against develop and close the sync PR. ai-review.yml gives a
+# back-merge with conflict resolutions a full review.
+#
+# Usage (in each service repo that follows the develop/main model):
+#
+#   # .github/workflows/sync-develop.yml
+#   name: Sync main into develop
+#   on:
+#     push:
+#       branches: [main]
+#   permissions:
+#     contents: read
+#     pull-requests: write
+#   concurrency:
+#     group: sync-main-into-develop
+#     cancel-in-progress: false
+#   jobs:
+#     sync:
+#       uses: NeuralTrust/workflows/.github/workflows/sync-main-to-develop.yml@main
+#       secrets:
+#         GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#
+# GH_TOKEN should be a PAT or GitHub App token with pull-requests:write. A
+# pull request opened with the default GITHUB_TOKEN does not trigger the
+# caller's pull_request workflows, so required checks would never report on
+# it. Without GH_TOKEN the workflow falls back to GITHUB_TOKEN and warns.
+# ==============================================================================
+
+name: Sync main into develop
+
+on:
+  workflow_call:
+    inputs:
+      source_branch:
+        description: 'Branch that receives hotfixes and release-bot commits'
+        type: string
+        required: false
+        default: main
+      target_branch:
+        description: 'Development branch that must stay in sync with source_branch'
+        type: string
+        required: false
+        default: develop
+      pr_title:
+        description: 'Title of the sync pull request (must pass pr-metadata.yml)'
+        type: string
+        required: false
+        default: 'chore: sync main into develop'
+    secrets:
+      GH_TOKEN:
+        required: false
+        description: 'PAT or GitHub App token with pull-requests:write, so the sync PR triggers CI'
+
+# No workflow-level `concurrency:` here — a reusable workflow cannot key a group
+# per calling job (github.run_id/workflow/ref are identical across sibling and
+# matrix jobs). Callers declare their own, with cancel-in-progress: false.
+
+jobs:
+  sync:
+    name: Open or keep the main -> develop sync PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout (full history of both branches)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Open the sync PR when main has commits develop lacks
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+          HAS_PAT: ${{ secrets.GH_TOKEN != '' }}
+          REPO: ${{ github.repository }}
+          SOURCE: ${{ inputs.source_branch }}
+          TARGET: ${{ inputs.target_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+        run: |
+          set -euo pipefail
+
+          summary() { printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; }
+
+          if ! git rev-parse --verify -q "refs/remotes/origin/${TARGET}" >/dev/null; then
+            echo "::notice::No ${TARGET} branch in ${REPO}; nothing to sync."
+            summary "No \`${TARGET}\` branch: nothing to sync."
+            exit 0
+          fi
+          git rev-parse --verify -q "refs/remotes/origin/${SOURCE}" >/dev/null || {
+            echo "::error::Branch ${SOURCE} not found in ${REPO}."
+            exit 1
+          }
+
+          # Promote merge commits carry nothing develop lacks; only non-merge
+          # commits (hotfixes, bot commits) make develop drift.
+          missing="$(git rev-list --no-merges "origin/${TARGET}..origin/${SOURCE}")"
+          count="$(printf '%s' "$missing" | grep -c . || true)"
+          if [ "$count" -eq 0 ]; then
+            echo "${TARGET} already holds every non-merge commit of ${SOURCE}; nothing to sync."
+            summary "\`${TARGET}\` holds every non-merge commit of \`${SOURCE}\`: nothing to sync."
+            exit 0
+          fi
+          echo "${SOURCE} has ${count} non-merge commit(s) that ${TARGET} lacks:"
+          git log --no-merges --format='  %h %s' "origin/${TARGET}..origin/${SOURCE}"
+
+          if [ "$HAS_PAT" != "true" ]; then
+            echo "::warning::GH_TOKEN is not set; the sync PR is opened with GITHUB_TOKEN and will not trigger pull_request workflows."
+          fi
+
+          existing="$(gh pr list --repo "$REPO" --head "$SOURCE" --base "$TARGET" \
+            --state open --json number,url --jq '.[0].url // ""')"
+          if [ -n "$existing" ]; then
+            echo "Sync PR already open: ${existing} (its head is ${SOURCE}, so it already shows the new commits)."
+            summary "Sync PR already open: ${existing} (${count} commit(s) to bring back)."
+            exit 0
+          fi
+
+          body_file="${RUNNER_TEMP}/sync-pr-body.md"
+          {
+            echo "Brings the commits that landed on \`${SOURCE}\` without going through \`${TARGET}\` (hotfixes, release-bot commits) back into \`${TARGET}\`."
+            echo
+            echo "${count} non-merge commit(s) on \`${SOURCE}\` are missing from \`${TARGET}\`:"
+            echo
+            echo '```'
+            git log --no-merges --format='%h %s' "origin/${TARGET}..origin/${SOURCE}" | head -n 50
+            echo '```'
+            echo
+            echo "- Merge with **Create a merge commit**, never squash, or the drift returns."
+            echo "- While \`${TARGET}\` is behind \`${SOURCE}\`, the next promote PR loses its approvals whenever \`${SOURCE}\` moves, and releases rebuild instead of promoting."
+            echo "- If this PR has conflicts, resolve them on a side branch cut from \`${TARGET}\` (merge \`origin/${SOURCE}\` into it), open that against \`${TARGET}\` and close this one."
+            echo
+            echo "Opened by \`sync-main-to-develop.yml\`."
+          } > "$body_file"
+
+          url="$(gh pr create --repo "$REPO" --base "$TARGET" --head "$SOURCE" \
+            --title "$PR_TITLE" --body-file "$body_file")"
+          echo "::notice::Opened sync PR ${url}"
+          summary "Opened sync PR ${url} (${count} commit(s) to bring back)."

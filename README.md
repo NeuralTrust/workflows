@@ -42,6 +42,7 @@ Every repo follows the same standardized pipeline:
 | `ci.yml` | PR to `main` | Tests + SAST/security + PR metadata validation |
 | `auto-release.yml` | Push to `main` | AI determines semver bump → creates GitHub Release |
 | `release.yml` | GitHub Release published | Smart release (promote or rebuild) → deploy to prod |
+| `sync-develop.yml` | Push to `main` | Opens a `main` → `develop` sync PR when `main` has commits `develop` lacks ([details](#main--develop-sync)) |
 
 ### Deployments Page & Badge
 
@@ -76,6 +77,10 @@ page and badge show the current dev and prod state:
 > comparison will show old commits even though their content was already merged. Always use
 > "Create a merge commit" when merging `develop` into `main`.
 
+Hotfixes merged straight to `main` and the release bot's commits never reach `develop` on
+their own. [`sync-main-to-develop.yml`](#main--develop-sync) opens the `main` → `develop`
+pull request that brings them back; merge it with a merge commit as well.
+
 ---
 
 ## Available Reusable Workflows
@@ -95,6 +100,7 @@ page and badge show the current dev and prod state:
 | [`multi-image-release-promote.yml`](#multi-image-smart-release) | **Recommended** — Smart release for multi-image services |
 | [`python-publish.yml`](#python-package-publish) | Build and publish Python package to GCP Artifact Registry (uv/poetry) |
 | [`multi-image-release.yml`](#multi-image-release-legacy) | Legacy — Always rebuilds (multiple images, release tag) |
+| [`sync-main-to-develop.yml`](#main--develop-sync) | After a push to `main`, opens a `main` → `develop` sync PR when `main` has commits `develop` lacks |
 
 ### CI / Quality
 
@@ -1106,6 +1112,84 @@ Python library repos follow a slightly different pattern from Docker-based servi
 |--------|----------|-------------|
 | `WIF_PROVIDER` | Yes | GCP Workload Identity Federation provider |
 | `WIF_SERVICE_ACCOUNT` | Yes | GCP service account email |
+
+---
+
+## Main → develop sync
+
+**`sync-main-to-develop.yml`** — Keeps `develop` from drifting behind `main`.
+
+Releases flow one way, `develop` → `main`. Some commits land on `main` without coming from
+`develop`: hotfixes merged straight to `main`, and the release bot's version, changelog and
+prod overlay commits. While `develop` lacks them:
+
+- **The next promote PR loses its approvals.** With branch rules that dismiss stale approvals,
+  every push to `main` changes the promote PR's merge-base, and GitHub dismisses each
+  approval with *"The merge-base changed after approval."* It looks as if contributors no
+  longer count as reviewers; the real cause is that `develop` is behind `main`.
+- **Releases rebuild instead of promoting.** The released tree differs from the dev image's
+  tree in the files only `main` changed (see [Why a promote can become a rebuild](#why-a-promote-can-become-a-rebuild)).
+
+The fix in both cases is to merge `main` back into `develop`. This workflow does the
+opening for you.
+
+### What it does
+
+On every push to `main`:
+
+1. Lists the **non-merge** commits on `main` that `develop` lacks. A push that only adds the
+   promote merge commit has none, and nothing happens.
+2. If an open PR with head `main` and base `develop` already exists, leaves it: its head is
+   `main`, so it already shows the new commits.
+3. Otherwise opens one, titled `chore: sync main into develop`, listing the missing commits.
+
+It never merges. Merge the sync PR with **Create a merge commit**, never squash — a squash
+gives `develop` new SHAs for `main`'s commits and the drift comes back.
+
+`pr-metadata.yml` does not require a Linear issue on a `main` → `develop` PR, and
+`ai-review.yml` and `pre-commit.yml` skip it, since its commits were checked on `main`.
+
+**Conflicts.** They cannot be resolved on `main` itself. Cut a branch from `develop`, merge
+`origin/main` into it, resolve, open it against `develop` and close the sync PR.
+`ai-review.yml` gives a back-merge with conflict resolutions a full review.
+
+### Quick Start
+
+```yaml
+# .github/workflows/sync-develop.yml
+name: Sync main into develop
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: sync-main-into-develop
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    uses: NeuralTrust/workflows/.github/workflows/sync-main-to-develop.yml@main
+    secrets:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+```
+
+### Inputs
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `source_branch` | `main` | Branch that receives hotfixes and release-bot commits |
+| `target_branch` | `develop` | Development branch to keep in sync. A repo without it is skipped |
+| `pr_title` | `chore: sync main into develop` | Title of the sync PR (must pass `pr-metadata.yml`) |
+
+### Secrets
+
+| Secret | Required | Description |
+|--------|----------|-------------|
+| `GH_TOKEN` | Recommended | PAT or GitHub App token with `pull-requests: write`. A PR opened with the default `GITHUB_TOKEN` does not trigger the repo's `pull_request` workflows, so required checks never report on it. Without it the workflow falls back to `GITHUB_TOKEN` and warns |
 
 ---
 
