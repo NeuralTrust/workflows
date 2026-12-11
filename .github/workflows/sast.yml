@@ -555,13 +555,20 @@ jobs:
           echo "machine github.com login ${TOKEN} password x-oauth-basic" > ~/.netrc
           chmod 600 ~/.netrc
 
+      # Retries: one proxy.golang.org reset used to fail the whole job.
       - name: Install Gosec
+        env:
+          GOSEC_VERSION: ${{ inputs.gosec_version }}
         run: |
-          if [ "${{ inputs.gosec_version }}" = "latest" ]; then
-            go install github.com/securego/gosec/v2/cmd/gosec@latest
-          else
-            go install github.com/securego/gosec/v2/cmd/gosec@v${{ inputs.gosec_version }}
-          fi
+          if [ "$GOSEC_VERSION" = "latest" ]; then ref=latest; else ref="v${GOSEC_VERSION}"; fi
+          for attempt in 1 2 3 4 5; do
+            go install "github.com/securego/gosec/v2/cmd/gosec@${ref}" && exit 0
+            [ "$attempt" -lt 5 ] || break
+            echo "::warning::go install gosec failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not install gosec ${ref} after 5 attempts."
+          exit 1
 
       - name: Run Gosec Security Scanner
         run: gosec ${{ inputs.gosec_args }}
@@ -632,11 +639,15 @@ jobs:
         env:
           GOVULNCHECK_VERSION: ${{ inputs.govulncheck_version }}
         run: |
-          if [ "$GOVULNCHECK_VERSION" = "latest" ]; then
-            go install golang.org/x/vuln/cmd/govulncheck@latest
-          else
-            go install "golang.org/x/vuln/cmd/govulncheck@v${GOVULNCHECK_VERSION}"
-          fi
+          if [ "$GOVULNCHECK_VERSION" = "latest" ]; then ref=latest; else ref="v${GOVULNCHECK_VERSION}"; fi
+          for attempt in 1 2 3 4 5; do
+            go install "golang.org/x/vuln/cmd/govulncheck@${ref}" && exit 0
+            [ "$attempt" -lt 5 ] || break
+            echo "::warning::go install govulncheck failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not install govulncheck ${ref} after 5 attempts."
+          exit 1
 
       - name: Run govulncheck
         working-directory: ${{ inputs.govulncheck_working_directory }}

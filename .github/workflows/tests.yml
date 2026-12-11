@@ -434,6 +434,7 @@ jobs:
 
       # ---- Go ----
       - name: Set up Go
+        id: setup-go
         if: inputs.language == 'go'
         uses: actions/setup-go@v7
         with:
@@ -474,12 +475,52 @@ jobs:
         with:
           version: ${{ inputs.kreuzberg_version }}
 
+      # golangci-lint is built with the active toolchain (see golangci_version).
+      # The binary is cached per golangci-lint and Go version, so most runs skip
+      # the build; a cold build retries, since a single proxy.golang.org reset
+      # used to fail the whole lint job. Saved right after the build, so a run
+      # whose lint fails still keeps it.
+      - name: Restore golangci-lint binary
+        id: golangci-bin
+        if: inputs.language == 'go' && inputs.lint_command == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/golangci-lint-bin
+          key: golangci-lint-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.golangci_version }}-go${{ steps.setup-go.outputs.go-version }}
+
+      - name: Build golangci-lint
+        if: inputs.language == 'go' && inputs.lint_command == '' && steps.golangci-bin.outputs.cache-hit != 'true'
+        env:
+          GOLANGCI_VERSION: ${{ inputs.golangci_version }}
+        run: |
+          export GOBIN="$HOME/.cache/golangci-lint-bin"
+          for attempt in 1 2 3 4 5; do
+            go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION}" && exit 0
+            [ "$attempt" -lt 5 ] || break
+            echo "::warning::go install golangci-lint failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not build golangci-lint ${GOLANGCI_VERSION} after 5 attempts."
+          exit 1
+
+      - name: Save golangci-lint binary
+        if: inputs.language == 'go' && inputs.lint_command == '' && steps.golangci-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/golangci-lint-bin
+          key: ${{ steps.golangci-bin.outputs.cache-primary-key }}
+
+      - name: Put golangci-lint on PATH
+        if: inputs.language == 'go' && inputs.lint_command == ''
+        run: |
+          echo "$HOME/.cache/golangci-lint-bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/golangci-lint-bin/golangci-lint" version
+
       - name: Run Go lint (default)
         if: inputs.language == 'go' && inputs.lint_command == ''
         uses: golangci/golangci-lint-action@v9
         with:
-          version: ${{ inputs.golangci_version }}
-          install-mode: goinstall
+          install-mode: none
           working-directory: ${{ inputs.working_directory }}
           args: --timeout=10m ./...
 
@@ -487,8 +528,7 @@ jobs:
         if: inputs.language == 'go' && inputs.lint_command == '' && inputs.golangci_extra_build_tags != ''
         uses: golangci/golangci-lint-action@v9
         with:
-          version: ${{ inputs.golangci_version }}
-          install-mode: goinstall
+          install-mode: none
           working-directory: ${{ inputs.working_directory }}
           args: --timeout=10m --build-tags=${{ inputs.golangci_extra_build_tags }} ./...
 
