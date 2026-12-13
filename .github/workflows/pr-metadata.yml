@@ -8,7 +8,9 @@
 #
 # Release PRs that promote `develop` -> `main` aggregate many already-reviewed
 # changes and have no single Linear issue, so the Linear-reference requirement is
-# skipped for them (title and description checks still apply).
+# skipped for them (title and description checks still apply). The same holds
+# for back-merges that sync `main` into `develop` (sync-main-to-develop.yml):
+# they carry commits already reviewed on main.
 #
 # Pull requests opened by Dependabot are exempt from the same requirement: they
 # are generated from the dependency graph, so there is no issue to reference and
@@ -79,6 +81,10 @@ jobs:
           # PRs and have no single Linear issue to reference.
           is_release_pr = branch == "develop" and base == "main"
 
+          # Back-merges syncing main -> develop (sync-main-to-develop.yml) carry
+          # hotfixes and release-bot commits already reviewed on main.
+          is_back_merge_pr = branch == "main" and base == "develop"
+
           # Dependabot PRs are generated from the dependency graph: no issue
           # exists to reference, and the branch name is not author-controlled.
           is_dependabot_pr = author == "dependabot[bot]"
@@ -110,7 +116,7 @@ jobs:
               re.IGNORECASE,
           )
           searchable_metadata = "\n".join([title, body, branch])
-          requires_linear_issue = not is_release_pr and not is_dependabot_pr
+          requires_linear_issue = not (is_release_pr or is_back_merge_pr or is_dependabot_pr)
           if requires_linear_issue and not linear_issue_pattern.search(searchable_metadata):
               errors.append(
                   "PR must reference a Linear issue in the title, description, or branch name. "
