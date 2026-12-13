@@ -44,12 +44,16 @@
 #     sync:
 #       uses: NeuralTrust/workflows/.github/workflows/sync-main-to-develop.yml@main
 #       secrets:
-#         GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#         SYNC_APP_ID: ${{ secrets.SYNC_APP_ID }}
+#         SYNC_APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
 #
-# GH_TOKEN should be a PAT or GitHub App token with pull-requests:write. A
-# pull request opened with the default GITHUB_TOKEN does not trigger the
+# The sync PR is opened as a GitHub App, never with the default GITHUB_TOKEN
+# or a PAT. A pull request opened with GITHUB_TOKEN does not trigger the
 # caller's pull_request workflows, so required checks would never report on
-# it. Without GH_TOKEN the workflow falls back to GITHUB_TOKEN and warns.
+# it. The App needs Pull requests: write and Contents: read on the repo; the
+# token is minted for the calling repository only, with just those
+# permissions. Both secrets are required: without them the job fails instead
+# of opening a PR that CI never checks.
 # ==============================================================================
 
 name: Sync main into develop
@@ -73,9 +77,12 @@ on:
         required: false
         default: 'chore: sync main into develop'
     secrets:
-      GH_TOKEN:
-        required: false
-        description: 'PAT or GitHub App token with pull-requests:write, so the sync PR triggers CI'
+      SYNC_APP_ID:
+        required: true
+        description: 'GitHub App id that opens the sync PR, so the PR triggers CI. The App needs Pull requests: write and Contents: read on the calling repo.'
+      SYNC_APP_PRIVATE_KEY:
+        required: true
+        description: 'Private key for SYNC_APP_ID.'
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
 # per calling job (github.run_id/workflow/ref are identical across sibling and
@@ -97,10 +104,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Create sync PR token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open the sync PR when main has commits develop lacks
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
-          HAS_PAT: ${{ secrets.GH_TOKEN != '' }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           SOURCE: ${{ inputs.source_branch }}
           TARGET: ${{ inputs.target_branch }}
@@ -131,10 +148,6 @@ jobs:
           fi
           echo "${SOURCE} has ${count} non-merge commit(s) that ${TARGET} lacks:"
           git log --no-merges --format='  %h %s' "origin/${TARGET}..origin/${SOURCE}"
-
-          if [ "$HAS_PAT" != "true" ]; then
-            echo "::warning::GH_TOKEN is not set; the sync PR is opened with GITHUB_TOKEN and will not trigger pull_request workflows."
-          fi
 
           existing="$(gh pr list --repo "$REPO" --head "$SOURCE" --base "$TARGET" \
             --state open --json number,url --jq '.[0].url // ""')"
