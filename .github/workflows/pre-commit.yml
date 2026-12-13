@@ -14,7 +14,7 @@
 # workflows already cover them. Every golangci-lint hook except the formatters
 # is skipped for the same reason, and because they only lint changes newer
 # than HEAD. `go mod tidy` downloads the private NeuralTrust modules, so its
-# hooks run only when the caller passes GO_PRIVATE_TOKEN.
+# hooks run only when the caller passes DEPLOY_APP_* (or the deprecated GO_PRIVATE_TOKEN).
 #
 # The NeuralTrust hooks live in a private repository. A GitHub App with
 # contents:read on it provides the token; the job fails when the secrets are
@@ -41,7 +41,8 @@
 #       secrets:
 #         HOOKS_APP_ID: ${{ secrets.AGENTS_HUB_APP_ID }}
 #         HOOKS_APP_PRIVATE_KEY: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
-#         GO_PRIVATE_TOKEN: ${{ secrets.GH_TOKEN }}
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 #
 # Open-source repository with a vendored copy:
 #
@@ -64,7 +65,7 @@ on:
         type: string
         default: go.mod
       skip:
-        description: "Comma-separated hook ids to skip (pre-commit SKIP), on top of the golangci-lint hooks and, without GO_PRIVATE_TOKEN, the go-mod-tidy hooks"
+        description: "Comma-separated hook ids to skip (pre-commit SKIP), on top of the golangci-lint hooks and, without DEPLOY_APP_* or GO_PRIVATE_TOKEN, the go-mod-tidy hooks"
         required: false
         type: string
         default: ""
@@ -90,8 +91,14 @@ on:
       HOOKS_APP_PRIVATE_KEY:
         description: "Private key of that GitHub App"
         required: false
+      DEPLOY_APP_ID:
+        description: "GitHub App id (neuraltrust-deploy); mints a read-only token for the private NeuralTrust Go modules. Without it (or GO_PRIVATE_TOKEN) the go-mod-tidy hooks are skipped"
+        required: false
+      DEPLOY_APP_PRIVATE_KEY:
+        description: "Private key for DEPLOY_APP_ID"
+        required: false
       GO_PRIVATE_TOKEN:
-        description: "Token with read access to the private NeuralTrust Go modules; without it the go-mod-tidy hooks are skipped"
+        description: "Deprecated: PAT for the private Go modules, used only when DEPLOY_APP_* is not passed (AUT-1547)"
         required: false
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
@@ -183,17 +190,29 @@ jobs:
         if: steps.decide.outputs.run == 'true'
         run: python -m pip install --quiet "pre-commit>=3.5,<5"
 
+      - name: GitHub token for the private Go modules
+        id: go-token
+        if: steps.decide.outputs.run == 'true'
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GO_PRIVATE_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: go-mod-tidy hooks
+
       - name: Grant Go read access to the private modules
         id: go-private
         if: steps.decide.outputs.run == 'true'
         env:
-          TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+          TOKEN: ${{ steps.go-token.outputs.token }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           if [ -z "$TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::GO_PRIVATE_TOKEN not set: the go-mod-tidy hooks are skipped"
+            echo "::notice::Neither DEPLOY_APP_* nor GO_PRIVATE_TOKEN is set: the go-mod-tidy hooks are skipped"
             exit 0
           fi
           echo "::add-mask::$TOKEN"

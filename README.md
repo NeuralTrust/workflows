@@ -61,7 +61,7 @@ page and badge show the current dev and prod state:
   the `v*` release tags, or release jobs will be rejected.
 - **Environment secrets override caller secrets** in a job that sets
   `environment:`. Never store a secret named like one these workflows take
-  (`GH_TOKEN`, `SLACK_WEBHOOK_URL`, …) in a `dev` or `prod` environment.
+  (`DEPLOY_APP_ID`, `GH_TOKEN`, `SLACK_WEBHOOK_URL`, …) in a `dev` or `prod` environment.
 - A repo that writes its overlay in its own job (instead of calling one of the
   workflows above) adds the same `environment:` line to that job.
 
@@ -219,7 +219,8 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.PROD_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.PROD_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 ```
 
 With build args (used only for the rebuild/hotfix fallback):
@@ -235,12 +236,12 @@ jobs:
       build_args: |
         VERSION=${{ github.event.release.tag_name }}
         GIT_COMMIT=${{ github.sha }}
+      github_token_build_secret: GH_TOKEN   # read-only App token for private Go modules
     secrets:
       WIF_PROVIDER: ${{ secrets.PROD_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.PROD_WIF_SERVICE_ACCOUNT }}
-      DOCKER_SECRETS: |
-        GH_TOKEN=${{ secrets.GH_TOKEN }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 
@@ -294,7 +295,8 @@ into the dev branch rather than widening `promote_ignore_paths`.
 | `WIF_SERVICE_ACCOUNT` | Yes | GCP service account email |
 | `BUILD_SECRETS` | No | Build args with masked values (rebuild only). Not secret inside the build — see [Build args vs build secrets](#build-args-vs-build-secrets) |
 | `DOCKER_SECRETS` | No | BuildKit secrets for tokens and passwords (rebuild only) |
-| `GH_TOKEN` | Yes | GitHub PAT for kustomization pushes |
+| `DEPLOY_APP_ID` / `DEPLOY_APP_PRIVATE_KEY` | Yes | The CI GitHub App ([GitHub tokens](#github-tokens)): pushes the prod overlay, and mints the read token for `github_token_build_secret` |
+| `GH_TOKEN` | No | Deprecated PAT, used only when the App is not passed |
 | `SLACK_WEBHOOK_URL` | No | Slack webhook for notifications |
 
 ---
@@ -324,7 +326,8 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.PROD_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.PROD_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 
@@ -427,7 +430,8 @@ jobs:
     uses: NeuralTrust/workflows/.github/workflows/ai-release-bump.yml@main
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 
@@ -495,7 +499,7 @@ The bump-guard skips this workflow when the head commit message starts with:
 
 If you configure additional automated commits that push to `main`, prefix them similarly so they don't retrigger the release pipeline.
 
-> **Important:** `GH_TOKEN` must be a PAT (not `GITHUB_TOKEN`) so the created release event can trigger other workflows.
+> **Important:** the bump commit, tag and release are made with the CI GitHub App's token (`DEPLOY_APP_*`), not `GITHUB_TOKEN`, so the release event triggers `release.yml`. See [GitHub tokens](#github-tokens).
 
 ---
 
@@ -560,7 +564,8 @@ jobs:
       setup_commands: |
         cp .env.example .env
     secrets:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 
   integration-tests:
     uses: NeuralTrust/workflows/.github/workflows/tests.yml@main
@@ -575,7 +580,8 @@ jobs:
       test_command: |
         go test -v -race ./tests/integration
     secrets:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       TEST_SECRETS: |
         OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
 ```
@@ -678,7 +684,8 @@ jobs:
 
 | Secret | Required | Description |
 |--------|----------|-------------|
-| `GH_TOKEN` | No | GitHub token for private module/repo access |
+| `DEPLOY_APP_ID` / `DEPLOY_APP_PRIVATE_KEY` | No | The CI GitHub App: mints a read-only token for private modules and repos |
+| `GH_TOKEN` | No | Deprecated PAT, used only when the App is not passed |
 | `TEST_SECRETS` | No | Additional secrets as `KEY=VALUE` pairs (one per line), exported as env vars |
 
 ### Jobs
@@ -772,7 +779,7 @@ from `go.mod`, scans `./...`, and installs the pinned scanner version. Consumers
 with a container/toolchain version newer than their `go.mod` directive can set
 `govulncheck_go_version` explicitly so CI scans with the production toolchain.
 Private-module consumers must also set `go_private_modules: true` and pass
-`GH_TOKEN`.
+`DEPLOY_APP_ID` / `DEPLOY_APP_PRIVATE_KEY`.
 
 ```yaml
 # Python projects
@@ -829,7 +836,7 @@ jobs:
 | `govulncheck_go_mod_path` | `go.mod` | Module file used by `setup-go` and its dependency cache |
 | `govulncheck_working_directory` | `.` | Directory in which the scanner runs |
 | `govulncheck_package_pattern` | `./...` | Go package pattern scanned by `govulncheck` |
-| `go_private_modules` | `false` | Authenticate Go scanners for `github.com/NeuralTrust/*`; requires `GH_TOKEN` |
+| `go_private_modules` | `false` | Authenticate Go scanners for `github.com/NeuralTrust/*`; requires `DEPLOY_APP_*` |
 | `bandit_enabled` | `false` | Enable Python SAST |
 | `bandit_args` | `-r . -ll` | Bandit arguments |
 | `njsscan_enabled` | `false` | Enable Node/JS SAST |
@@ -873,7 +880,8 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 ```
 
 ### Inputs
@@ -928,12 +936,16 @@ as a whole `_`-separated word. `NEXT_PUBLIC_*` keys are allowed, because Next.js
 publishes them to the browser anyway. Non-secret values such as a cache-busting
 run id belong in `build_args`.
 
-A private Go module fetch, done the safe way:
+A private Go module fetch, done the safe way. `github_token_build_secret`
+mints a read-only App token for the org's repositories and mounts it as the
+BuildKit secret of that id; do not also pass that id in `DOCKER_SECRETS`:
 
 ```yaml
+    with:
+      github_token_build_secret: GH_TOKEN
     secrets:
-      DOCKER_SECRETS: |
-        GH_TOKEN=${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 ```
 
 ```dockerfile
@@ -964,7 +976,8 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 ```
 
 ### Image Build Config
@@ -1134,7 +1147,8 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 
   smoke-test:
     needs: deploy
@@ -1381,8 +1395,9 @@ opens no PRs at all**, security fixes included, while `docker` and
 piling up with no PR behind them.
 
 Access is granted **once, at the organization level**, with a Dependabot private
-registry of type `git_source` for `https://github.com` authenticated with the
-same `GH_TOKEN` PAT the pipelines use for `GOPRIVATE` fetches. Every repo with
+registry of type `git_source` for `https://github.com` authenticated with a
+read-only token. It cannot be the CI GitHub App: Dependabot stores a static
+credential, and App tokens expire after an hour. Every repo with
 access uses it automatically — no `registries:` block in any `dependabot.yml`,
 so a service that adopts a private module later is covered without a config
 change.
@@ -1504,7 +1519,8 @@ Prerequisites: `gcloud`, `gh`, and `jq` must be installed and authenticated.
 | `DEV_WIF_SERVICE_ACCOUNT` | GCP SA email (dev project) | Identity for dev deployments. Format: `<SA_NAME>@<PROJECT_ID>.iam.gserviceaccount.com` |
 | `PROD_WIF_PROVIDER` | GCP WIF provider path (prod project) | Authenticates prod releases to GCP. Same format as above |
 | `PROD_WIF_SERVICE_ACCOUNT` | GCP SA email (prod project) | Identity for prod releases. Same format as above |
-| `GH_TOKEN` | GitHub **PAT** with `contents: write` | Single PAT for creating releases, pushing kustomization/changelog commits, and private Go module access. Must be a PAT (not `GITHUB_TOKEN`) so release events can trigger downstream workflows |
+| `DEPLOY_APP_ID` / `DEPLOY_APP_PRIVATE_KEY` | The CI GitHub App `neuraltrust-deploy` | Creates releases and tags, pushes overlay and version commits, opens sync PRs, and reads private modules. Each job mints its own short-lived token, scoped to the repositories and permissions it needs. See [GitHub tokens](#github-tokens) |
+| `GH_TOKEN` | **Deprecated** PAT | Fallback while callers migrate to the App (AUT-1547); removed after that |
 | `OPENAI_API_KEY` | OpenAI API key | Powers AI semver bump |
 | `SLACK_WEBHOOK_URL` | Slack Incoming Webhook URL *(optional)* | Deploy/release/smoke-test notifications. Can be overridden per-repo with a repo-level secret for different Slack channels |
 
@@ -1532,6 +1548,35 @@ gcloud artifacts repositories add-iam-policy-binding nt-docker \
 
 > Run `./setup-pipeline.sh` from the workflows repo to automate the full WIF + secrets setup.
 
+### GitHub tokens
+
+Every job that touches GitHub beyond its own repository mints its own token
+from the CI GitHub App `neuraltrust-deploy` with the
+[`ci-token`](.github/actions/ci-token/action.yml) action. The token lives one
+hour and is scoped to the repositories and permissions that job needs:
+
+| Job | Repositories | Permissions |
+|-----|--------------|-------------|
+| Overlay push (deploy, release) | this repo | `contents: write` |
+| Version bump, tag and release (`ai-release-bump.yml`) | this repo | `contents: write` |
+| Promote-candidate lookup (`ai-release-bump.yml`) | this repo | `contents: read`, `pull-requests: read` |
+| Private modules (`tests.yml`, `sast.yml`, `pre-commit.yml`, `github_token_build_secret`) | all | `contents: read` |
+| Main → develop sync PR | this repo | `contents: read`, `pull-requests: write` |
+| Dependabot retarget | all | `pull-requests: write` |
+
+`GITHUB_TOKEN` is not enough for these jobs. A push, tag or release made with
+it does not trigger other workflows, so `release.yml` would never run, and it
+cannot read the other private repositories.
+
+The org rulesets on `main` and on `v*` tags exempt the App, so it can push to
+`main` and create release tags. The App holds repository permissions only
+(Contents: write, Pull requests: write, Metadata: read), never an
+organization permission.
+
+`GH_TOKEN`, the PAT these workflows used before, is still accepted as a
+fallback, and every use logs a `GitHub token fallback` warning. It is removed
+once every caller passes `DEPLOY_APP_ID` / `DEPLOY_APP_PRIVATE_KEY` (AUT-1547).
+
 ### Workflow Behavior Summary
 
 | Trigger | Docker Tags | Image Scan | Kustomization | config.env | Environment |
@@ -1551,6 +1596,7 @@ gcloud artifacts repositories add-iam-policy-binding nt-docker \
 | [`docker-build-push`](.github/actions/docker-build-push/action.yml) | Build and push a Docker image (buildx) with shared tag/cache/secrets handling. Shared by all build/release workflows. |
 | [`kustomize-set-images`](.github/actions/kustomize-set-images/action.yml) | Update image names/tags in `kustomization.yaml` via `kustomize edit set image` (pinned binary) instead of fragile `sed`. |
 | [`update-release-overlays`](.github/actions/update-release-overlays/action.yml) | Release helper: set image tags + `APPLICATION_VERSION` on `k8s/overlays/prod` and, when present, `k8s/overlays/prod-us` in one pass. |
+| [`ci-token`](.github/actions/ci-token/action.yml) | Mint a short-lived CI GitHub App token, scoped to the repositories and permissions a job needs, with the deprecated `GH_TOKEN` as a warned fallback. See [GitHub tokens](#github-tokens). |
 | [`git-commit-push`](.github/actions/git-commit-push/action.yml) | Commit selected paths and push with `pull --rebase` + retry to avoid overlay-update races. Outputs the pushed commit SHA. |
 | [`free-disk-space`](.github/actions/free-disk-space/action.yml) | Free runner disk space for large Docker builds and move Docker storage to the runner's /mnt disk. |
 | [`setup-crane`](.github/actions/setup-crane/action.yml) | Install a pinned `crane` binary for image promotion (`crane copy`). |

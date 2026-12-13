@@ -30,7 +30,8 @@
 #       uses: NeuralTrust/workflows/.github/workflows/ai-release-bump.yml@main
 #       secrets:
 #         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-#         GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 #         SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 #
 # Usage (blocking image-scan gate before the release is created):
@@ -46,13 +47,17 @@
 #         dev_gcp_project_id: dev-project-id
 #       secrets:
 #         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-#         GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 #         WIF_PROVIDER: ${{ secrets.WIF_PROVIDER }}
 #         WIF_SERVICE_ACCOUNT: ${{ secrets.WIF_SERVICE_ACCOUNT }}
 #         SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 #
-# Note: GH_TOKEN must be a PAT (not GITHUB_TOKEN) so the created release
-#       event can trigger other workflows (release.yml).
+# Note: the bump commit, tag and release are made with a GitHub App token
+#       (DEPLOY_APP_*), not GITHUB_TOKEN, so the release event triggers
+#       release.yml; the main and v* tag rulesets exempt the App. GH_TOKEN (a
+#       PAT) is the deprecated fallback until every caller passes the App
+#       (AUT-1547).
 #
 # Loop guard: pushes whose head commit message starts with `chore: bump version`
 # or `docs(changelog):` exit early (see bump-guard). The first covers the
@@ -189,9 +194,15 @@ on:
       OPENAI_API_KEY:
         required: true
         description: 'OpenAI API key for semver classification'
+      DEPLOY_APP_ID:
+        required: false
+        description: 'GitHub App id (neuraltrust-deploy). Pushes the bump commit and creates the tag and release, so the release event triggers release.yml.'
+      DEPLOY_APP_PRIVATE_KEY:
+        required: false
+        description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
-        required: true
-        description: 'GitHub PAT with contents:write — needed to trigger release.yml'
+        required: false
+        description: 'Deprecated: PAT used only when DEPLOY_APP_* is not passed (AUT-1547).'
       WIF_PROVIDER:
         required: false
         description: 'GCP Workload Identity Federation provider (required when image_scan_enabled)'
@@ -263,7 +274,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          token: ${{ secrets.GH_TOKEN }}
 
       - name: Get latest version tag
         id: latest-tag
@@ -560,7 +570,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          token: ${{ secrets.GH_TOKEN }}
+
+      - name: GitHub token
+        id: token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          permission_contents: read
+          permission_pull_requests: read
+          purpose: promote-candidate PR lookup
 
       # Mirrors the "Detect release strategy" step of release-promote.yml, run
       # against the pushed commit instead of the release tag. If the two drift,
@@ -569,7 +589,7 @@ jobs:
       - name: Detect promote candidate
         id: detect
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ github.sha }}
           DEV_BRANCH: ${{ inputs.dev_branch }}
@@ -792,12 +812,30 @@ jobs:
       contents: write
 
     steps:
+      # The bump commit, tag and release must not use GITHUB_TOKEN: its events
+      # do not trigger release.yml.
+      - name: GitHub token
+        id: token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          permission_contents: write
+          purpose: version bump push, tag and release
+
+      - name: Require a token that triggers release.yml
+        if: steps.token.outputs.source == 'none'
+        run: |
+          echo "::error::Pass DEPLOY_APP_ID and DEPLOY_APP_PRIVATE_KEY: a release created with GITHUB_TOKEN does not trigger release.yml."
+          exit 1
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: true
           fetch-depth: 0
-          token: ${{ secrets.GH_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
 
       - name: Restore commit log
         # The log is passed as a job output rather than an artifact: it is the
@@ -897,7 +935,7 @@ jobs:
 
       - name: Create GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           VERSION: ${{ needs.bump.outputs.new_version }}
           BUMP: ${{ needs.bump.outputs.bump_type }}
           REASON: ${{ needs.bump.outputs.reason }}

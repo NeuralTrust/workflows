@@ -60,6 +60,21 @@ inputs:
       Use this for tokens and passwords.
     required: false
     default: ''
+  github_token:
+    description: >-
+      Read-only GitHub token for the org's private repositories (Go modules, git
+      dependencies), added to the BuildKit secrets as github_token_secret_id.
+      The calling workflows mint it from the CI GitHub App (ci-token). Empty
+      adds nothing.
+    required: false
+    default: ''
+  github_token_secret_id:
+    description: >-
+      BuildKit secret id for github_token, read in the Dockerfile with
+      `RUN --mount=type=secret,id=<ID>`. Do not also pass that id in
+      docker_secrets.
+    required: false
+    default: GH_TOKEN
   access_token:
     description: GCP access token for Artifact Registry login and Docker build secrets.
     required: true
@@ -414,6 +429,7 @@ runs:
         secrets: |
           GCP_ACCESS_TOKEN=${{ inputs.access_token }}
           ${{ inputs.docker_secrets }}
+          ${{ inputs.github_token != '' && format('{0}={1}', inputs.github_token_secret_id, inputs.github_token) || '' }}
         provenance: false
 
     - name: Detect Trivy ignore file
@@ -563,6 +579,7 @@ runs:
         secrets: |
           GCP_ACCESS_TOKEN=${{ inputs.access_token }}
           ${{ inputs.docker_secrets }}
+          ${{ inputs.github_token != '' && format('{0}={1}', inputs.github_token_secret_id, inputs.github_token) || '' }}
         cache-to: ${{ inputs.cache_mode == 'max' && format('type=registry,ref={0},mode=max', steps.meta.outputs.cache_ref) || 'type=inline' }}
         provenance: false
 
@@ -586,4 +603,5 @@ runs:
         secrets: |
           GCP_ACCESS_TOKEN=${{ inputs.access_token }}
           ${{ inputs.docker_secrets }}
+          ${{ inputs.github_token != '' && format('{0}={1}', inputs.github_token_secret_id, inputs.github_token) || '' }}
         provenance: false

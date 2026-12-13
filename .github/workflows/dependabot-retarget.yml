@@ -14,7 +14,9 @@
 # Dependabot rebase can reset the base back to main, so this also runs on a
 # schedule rather than only when a PR is opened.
 #
-# Requires org secret GH_TOKEN with repo scope across NeuralTrust.
+# Runs as the GitHub App neuraltrust-deploy (org secrets DEPLOY_APP_ID /
+# DEPLOY_APP_PRIVATE_KEY, Pull requests: write on every repo), with the GH_TOKEN
+# PAT as the deprecated fallback (AUT-1547).
 # ==============================================================================
 
 name: Dependabot retarget
@@ -37,14 +39,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: GitHub token
+        id: token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          permission_pull_requests: write
+          purpose: Dependabot PR retarget
+
       - name: Move Dependabot PRs from main to develop
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           GH_ORG: NeuralTrust
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::GH_TOKEN is not set; cannot list or edit org PRs."
+            echo "::error::No token: set DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY (or GH_TOKEN); cannot list or edit org PRs."
             exit 1
           fi
 

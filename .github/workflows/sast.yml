@@ -219,7 +219,7 @@ on:
       # Go module access (Gosec and govulncheck)
       # ======================================================================
       go_private_modules:
-        description: 'Enable private Go module access for github.com/NeuralTrust/* (Go scanners must compile the packages they analyse). Requires the GH_TOKEN secret.'
+        description: 'Enable private Go module access for github.com/NeuralTrust/* (Go scanners must compile the packages they analyse). Requires DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY (or the deprecated GH_TOKEN).'
         required: false
         type: boolean
         default: false
@@ -264,9 +264,15 @@ on:
         default: '.'
 
     secrets:
+      DEPLOY_APP_ID:
+        required: false
+        description: 'GitHub App id (neuraltrust-deploy). Mints a read-only token for the private NeuralTrust repositories.'
+      DEPLOY_APP_PRIVATE_KEY:
+        required: false
+        description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
         required: false
-        description: 'GitHub token for private Go module access (see go_private_modules)'
+        description: 'Deprecated: PAT used for private Go modules only when DEPLOY_APP_* is not passed (AUT-1547).'
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
 # per calling job (github.run_id/workflow/ref are identical across sibling and
@@ -524,6 +530,18 @@ jobs:
       contents: read
 
     steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        if: inputs.go_private_modules
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
@@ -540,7 +558,7 @@ jobs:
       - name: Configure private Go modules
         if: inputs.go_private_modules
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           {
             echo "GOPRIVATE=github.com/NeuralTrust/*"
@@ -548,7 +566,7 @@ jobs:
             echo "GONOSUMDB=github.com/NeuralTrust/*"
             echo "GIT_TERMINAL_PROMPT=0"
           } >> "$GITHUB_ENV"
-          git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           git config --global credential.helper store
           echo "https://${TOKEN}@github.com" > ~/.git-credentials
           chmod 600 ~/.git-credentials
@@ -595,6 +613,18 @@ jobs:
       contents: read
 
     steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        if: inputs.go_private_modules
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
@@ -619,7 +649,7 @@ jobs:
       - name: Configure private Go modules
         if: inputs.go_private_modules
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           {
             echo "GOPRIVATE=github.com/NeuralTrust/*"
@@ -627,7 +657,7 @@ jobs:
             echo "GONOSUMDB=github.com/NeuralTrust/*"
             echo "GIT_TERMINAL_PROMPT=0"
           } >> "$GITHUB_ENV"
-          git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           git config --global credential.helper store
           echo "https://${TOKEN}@github.com" > ~/.git-credentials
           chmod 600 ~/.git-credentials
