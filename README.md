@@ -1174,8 +1174,8 @@ jobs:
   sync:
     uses: NeuralTrust/workflows/.github/workflows/sync-main-to-develop.yml@main
     secrets:
-      SYNC_APP_ID: ${{ secrets.SYNC_APP_ID }}
-      SYNC_APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 ```
 
 ### Inputs
@@ -1190,8 +1190,8 @@ jobs:
 
 | Secret | Required | Description |
 |--------|----------|-------------|
-| `SYNC_APP_ID` | Yes | Id of the GitHub App that opens the sync PR. The App needs **Pull requests: write** and **Contents: read** on the repo. A PR opened with the default `GITHUB_TOKEN` does not trigger the repo's `pull_request` workflows, so required checks would never report on it; there is no PAT or `GITHUB_TOKEN` fallback |
-| `SYNC_APP_PRIVATE_KEY` | Yes | Private key for `SYNC_APP_ID`. The workflow mints a token scoped to the calling repo with only those two permissions |
+| `DEPLOY_APP_ID` | Yes | Id of the GitHub App that opens the sync PR. The App needs **Pull requests: write** and **Contents: read** on the repo. A PR opened with the default `GITHUB_TOKEN` does not trigger the repo's `pull_request` workflows, so required checks would never report on it; there is no PAT or `GITHUB_TOKEN` fallback |
+| `DEPLOY_APP_PRIVATE_KEY` | Yes | Private key for `DEPLOY_APP_ID`. The workflow mints a token scoped to the calling repo with only those two permissions |
 
 ---
 

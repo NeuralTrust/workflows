@@ -44,8 +44,8 @@
 #     sync:
 #       uses: NeuralTrust/workflows/.github/workflows/sync-main-to-develop.yml@main
 #       secrets:
-#         SYNC_APP_ID: ${{ secrets.SYNC_APP_ID }}
-#         SYNC_APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 #
 # The sync PR is opened as a GitHub App, never with the default GITHUB_TOKEN
 # or a PAT. A pull request opened with GITHUB_TOKEN does not trigger the
@@ -77,12 +77,12 @@ on:
         required: false
         default: 'chore: sync main into develop'
     secrets:
-      SYNC_APP_ID:
+      DEPLOY_APP_ID:
         required: true
         description: 'GitHub App id that opens the sync PR, so the PR triggers CI. The App needs Pull requests: write and Contents: read on the calling repo.'
-      SYNC_APP_PRIVATE_KEY:
+      DEPLOY_APP_PRIVATE_KEY:
         required: true
-        description: 'Private key for SYNC_APP_ID.'
+        description: 'Private key for DEPLOY_APP_ID.'
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
 # per calling job (github.run_id/workflow/ref are identical across sibling and
@@ -108,8 +108,8 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.SYNC_APP_ID }}
-          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
