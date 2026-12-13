@@ -68,9 +68,7 @@ on:
 
     secrets:
       GH_TOKEN:
-        description: >
-          Optional PAT with contents:read on NeuralTrust/workflows (needed if that repo is private).
-          If omitted, GITHUB_TOKEN is used (works when workflows is public or same-repo callers).
+        description: 'Deprecated and ignored: NeuralTrust/workflows is public, so GITHUB_TOKEN checks it out. Kept so existing callers still validate (AUT-1547).'
         required: false
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
@@ -99,7 +97,6 @@ jobs:
           repository: ${{ github.repository_owner }}/workflows
           ref: ${{ inputs.workflows_ref }}
           path: _nt_workflows
-          token: ${{ secrets.GH_TOKEN || github.token }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

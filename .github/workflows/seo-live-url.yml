@@ -74,7 +74,7 @@ on:
 
     secrets:
       GH_TOKEN:
-        description: 'Optional PAT to checkout private NeuralTrust/workflows'
+        description: 'Deprecated and ignored: NeuralTrust/workflows is public, so GITHUB_TOKEN checks it out. Kept so existing callers still validate (AUT-1547).'
         required: false
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
@@ -159,7 +159,6 @@ jobs:
           repository: ${{ github.repository_owner }}/workflows
           ref: ${{ inputs.workflows_ref }}
           path: _nt_workflows
-          token: ${{ secrets.GH_TOKEN || github.token }}
 
       - name: Live content audit (sitemap, H1, canonical, JSON-LD, robots)
         if: inputs.content_audit_enabled

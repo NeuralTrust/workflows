@@ -27,7 +27,8 @@
 #           go test -v -race ./tests/functional
 #         coverage_enabled: true
 #       secrets:
-#         GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}              # private repos (read-only App token)
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 #         TEST_SECRETS: |
 #           OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
 #           AWS_ACCESS_KEY=${{ secrets.AWS_ACCESS_KEY }}
@@ -359,9 +360,15 @@ on:
         default: '7.6.0'
 
     secrets:
+      DEPLOY_APP_ID:
+        required: false
+        description: 'GitHub App id (neuraltrust-deploy). Mints a read-only token for the private NeuralTrust repositories.'
+      DEPLOY_APP_PRIVATE_KEY:
+        required: false
+        description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
         required: false
-        description: 'GitHub token for private module/repo access'
+        description: 'Deprecated: PAT used for private repositories only when DEPLOY_APP_* is not passed (AUT-1547).'
       WIF_PROVIDER:
         required: false
         description: 'GCP Workload Identity Federation provider for private Artifact Registry access'
@@ -392,11 +399,21 @@ jobs:
       id-token: write
 
     steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          token: ${{ secrets.GH_TOKEN || github.token }}
 
       - name: Validate language inputs
         env:
@@ -426,10 +443,10 @@ jobs:
 
       - name: Configure private repository access
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           if [ -n "$TOKEN" ]; then
-            git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           fi
 
       # ---- Go ----
@@ -448,7 +465,7 @@ jobs:
       - name: Configure private Go modules
         if: inputs.language == 'go' && inputs.go_private_modules
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           {
             echo "GOPRIVATE=github.com/NeuralTrust/*"
@@ -456,7 +473,7 @@ jobs:
             echo "GONOSUMDB=github.com/NeuralTrust/*"
             echo "GIT_TERMINAL_PROMPT=0"
           } >> "$GITHUB_ENV"
-          git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           git config --global credential.helper store
           echo "https://${TOKEN}@github.com" > ~/.git-credentials
           chmod 600 ~/.git-credentials
@@ -722,11 +739,21 @@ jobs:
       id-token: write
 
     steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          token: ${{ secrets.GH_TOKEN || github.token }}
 
       - name: Validate language inputs
         env:
@@ -756,10 +783,10 @@ jobs:
 
       - name: Configure private repository access
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           if [ -n "$TOKEN" ]; then
-            git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           fi
 
       - name: Validate shard inputs
@@ -975,7 +1002,7 @@ jobs:
       - name: Configure private Go modules
         if: inputs.language == 'go' && inputs.go_private_modules
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           {
             echo "GOPRIVATE=github.com/NeuralTrust/*"
@@ -983,7 +1010,7 @@ jobs:
             echo "GONOSUMDB=github.com/NeuralTrust/*"
             echo "GIT_TERMINAL_PROMPT=0"
           } >> "$GITHUB_ENV"
-          git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           git config --global credential.helper store
           echo "https://${TOKEN}@github.com" > ~/.git-credentials
           chmod 600 ~/.git-credentials
@@ -1309,18 +1336,28 @@ jobs:
       contents: read
 
     steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          token: ${{ secrets.GH_TOKEN || github.token }}
 
       - name: Configure private repository access
         env:
-          TOKEN: ${{ secrets.GH_TOKEN }}
+          TOKEN: ${{ steps.gh-token.outputs.token }}
         run: |
           if [ -n "$TOKEN" ]; then
-            git config --global url."https://${TOKEN}@github.com/".insteadOf "https://github.com/"
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           fi
 
       # Merge commands such as `vitest --merge-reports` need the project's deps.

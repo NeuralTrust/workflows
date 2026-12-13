@@ -3,7 +3,7 @@
     "template-injection": 1
   },
   ".github/workflows/ai-release-bump.yml": {
-    "template-injection": 24
+    "template-injection": 15
   },
   ".github/workflows/build-push-image.yml": {
     "template-injection": 3
@@ -33,7 +33,7 @@
     "template-injection": 30
   },
   ".github/workflows/sast.yml": {
-    "template-injection": 18
+    "template-injection": 16
   },
   ".github/workflows/seo-check.yml": {
     "template-injection": 3

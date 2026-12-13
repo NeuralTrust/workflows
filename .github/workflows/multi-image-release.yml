@@ -21,6 +21,14 @@ name: Multi-Image Release Build & Deploy
 on:
   workflow_call:
     inputs:
+      github_token_build_secret:
+        description: >-
+          BuildKit secret id (usually GH_TOKEN) that receives a read-only GitHub
+          App token for the org's private repositories (Go modules). Needs
+          DEPLOY_APP_*. Set it instead of passing GH_TOKEN=… in DOCKER_SECRETS.
+        required: false
+        type: string
+        default: ''
       images:
         description: 'JSON array of image build configs (same schema as multi-image-deploy.yml)'
         required: true
@@ -82,8 +90,15 @@ on:
       BUILD_SECRETS:
         required: false
         description: 'Newline-separated build args (KEY=VALUE) whose values are masked in the log. Not secret inside the build: each is a plain --build-arg, recorded in the image history and exported by cache_mode: max. Keys that look like credentials fail the build; pass tokens and passwords through DOCKER_SECRETS.'
+      DEPLOY_APP_ID:
+        required: false
+        description: 'GitHub App id (neuraltrust-deploy). Pushes the overlay update and mints the read token for github_token_build_secret.'
+      DEPLOY_APP_PRIVATE_KEY:
+        required: false
+        description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
-        required: true
+        required: false
+        description: 'Deprecated: PAT used only when DEPLOY_APP_* is not passed (AUT-1547).'
       SLACK_WEBHOOK_URL:
         required: false
         description: 'Slack Incoming Webhook URL for release notifications'
@@ -132,6 +147,18 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
+      - name: GitHub token for the build
+        id: build-token
+        if: inputs.github_token_build_secret != ''
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private modules in the Docker build
+
       - name: Build and push Docker image
         uses: NeuralTrust/workflows/.github/actions/docker-build-push@main
         with:
@@ -145,6 +172,8 @@ jobs:
           build_args: ${{ matrix.image.build_args }}
           build_secrets: ${{ secrets.BUILD_SECRETS }}
           docker_secrets: ${{ secrets.DOCKER_SECRETS }}
+          github_token: ${{ steps.build-token.outputs.token }}
+          github_token_secret_id: ${{ inputs.github_token_build_secret }}
           access_token: ${{ steps.auth.outputs.access_token }}
           app_version: ${{ github.ref_name }}
           primary_tag: ${{ github.ref_name }}
@@ -171,11 +200,27 @@ jobs:
       contents: write
 
     steps:
+      - name: GitHub token for the overlay push
+        id: push-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          permission_contents: write
+          purpose: overlay push
+
+      - name: Require a push token
+        if: steps.push-token.outputs.source == 'none'
+        run: |
+          echo "::error::Pass DEPLOY_APP_ID and DEPLOY_APP_PRIVATE_KEY: the overlay push needs a token the branch rulesets let through."
+          exit 1
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: true
-          token: ${{ secrets.GH_TOKEN }}
+          token: ${{ steps.push-token.outputs.token }}
           ref: main
           fetch-depth: 0
 
