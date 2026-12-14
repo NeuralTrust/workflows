@@ -192,6 +192,18 @@ on:
         required: false
         type: boolean
         default: false
+      typecheck_enabled:
+        description: >
+          Node only. Run a type-check in its own "Typecheck (node)" job, in parallel with
+          Lint and Test, so a type error fails the pull request instead of a later build.
+        required: false
+        type: boolean
+        default: false
+      typecheck_command:
+        description: 'Command for the Typecheck job; empty runs tsc --noEmit with the installed TypeScript'
+        required: false
+        type: string
+        default: ''
       golangci_extra_build_tags:
         description: >
           Optional extra golangci-lint pass for Go when lint_command is empty.
@@ -713,6 +725,119 @@ jobs:
             echo "- **golangci extra build tags:** ${{ inputs.golangci_extra_build_tags != '' && inputs.golangci_extra_build_tags || '—' }}"
             echo "- **sqlfluff:** ${{ inputs.sqlfluff_enabled && inputs.sqlfluff_paths != '' && format('✓ ({0})', inputs.sqlfluff_paths) || '—' }}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ============================================================================
+  # Typecheck (Node, opt-in)
+  # ============================================================================
+  # Its own job so it runs in parallel with Lint and Test instead of adding to
+  # either. Installs the same way as Lint, so node_modules_cache applies too.
+  typecheck:
+    name: Typecheck (${{ inputs.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: inputs.typecheck_enabled
+    permissions:
+      contents: read
+    steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          LANGUAGE_VERSION: ${{ inputs.language_version }}
+          LANGUAGE_VERSION_FILE: ${{ inputs.language_version_file }}
+          NODE_PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ "$LANGUAGE" != "node" ]; then
+            echo "::error::typecheck_enabled is Node only, got language '$LANGUAGE'."
+            exit 1
+          fi
+          if [ -z "$LANGUAGE_VERSION" ] && [ -z "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::Set language_version or language_version_file."
+            exit 1
+          fi
+          if [ -n "$LANGUAGE_VERSION_FILE" ] && [ ! -f "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::language_version_file '$LANGUAGE_VERSION_FILE' does not exist."
+            exit 1
+          fi
+          case "$NODE_PACKAGE_MANAGER" in
+            npm|pnpm) ;;
+            *) echo "::error::node_package_manager must be npm or pnpm, got '$NODE_PACKAGE_MANAGER'."; exit 1 ;;
+          esac
+
+      - name: Configure private repository access
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      # pnpm must be on PATH before setup-node can cache its store.
+      - name: Set up pnpm
+        if: inputs.node_package_manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ inputs.pnpm_version }}
+          package_json_file: ${{ inputs.working_directory }}/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.language_version }}
+          node-version-file: ${{ inputs.language_version_file }}
+          cache: ${{ !inputs.node_modules_cache && inputs.node_package_manager || '' }}
+          package-manager-cache: ${{ !inputs.node_modules_cache }}
+          cache-dependency-path: ${{ inputs.node_package_manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working_directory) || '' }}
+
+      - name: Install Node dependencies
+        if: ${{ !inputs.node_modules_cache }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm install --frozen-lockfile
+          else
+            npm ci
+          fi
+
+      - name: Install Node dependencies (cached node_modules)
+        if: inputs.node_modules_cache
+        uses: NeuralTrust/workflows/.github/actions/setup-node-deps@main
+        with:
+          working-directory: ${{ inputs.working_directory }}
+          package-manager: ${{ inputs.node_package_manager }}
+          extra-key-files: ${{ inputs.node_modules_cache_extra_key_files }}
+
+      # The caller's command goes through env, not ${{ }} in the script.
+      - name: Run typecheck
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+          TYPECHECK_COMMAND: ${{ inputs.typecheck_command }}
+        run: |
+          if [ -n "$TYPECHECK_COMMAND" ]; then
+            eval "$TYPECHECK_COMMAND"
+          elif [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm exec tsc --noEmit
+          else
+            npx --no-install tsc --noEmit
+          fi
 
   # ============================================================================
   # Test

@@ -636,6 +636,8 @@ jobs:
       test_shards: 4
       node_modules_cache: true                    # optional: skip npm ci when nothing changed
       node_modules_cache_extra_key_files: prisma/schema.prisma
+      typecheck_enabled: true                     # optional: Typecheck (node) job in parallel
+      typecheck_command: npm run typecheck
 ```
 
 ### Inputs
@@ -657,6 +659,8 @@ jobs:
 | `lint_enabled` | No | `true` | Enable linting |
 | `lint_command` | No | *(auto)* | Custom lint command (overrides language default) |
 | `ty_enabled` | No | `false` | Run Astral `ty check` during default Python linting (preview type checker) |
+| `typecheck_enabled` | No | `false` | Node only: run a type-check in its own **Typecheck (node)** job, in parallel with Lint and Test. See [Typecheck](#typecheck) |
+| `typecheck_command` | No | *(tsc)* | Command for that job. Empty runs `tsc --noEmit` with the installed TypeScript (`npx --no-install` / `pnpm exec`) |
 | `coverage_enabled` | No | `false` | Generate coverage report in job summary |
 | `coverage_file` | No | `coverage.txt` | Coverage file path |
 | `working_directory` | No | `.` | Working directory for all commands |
@@ -696,10 +700,17 @@ jobs:
 
 ### Jobs
 
-The workflow runs two parallel jobs:
+The workflow runs these jobs in parallel:
 
 1. **Lint** — Language-specific linting (skipped if `lint_enabled: false`)
-2. **Test** — Service startup + setup_commands + test execution (skipped if `test_enabled: false`)
+2. **Typecheck** — Node only, opt-in (skipped unless `typecheck_enabled: true`)
+3. **Test** — Service startup + setup_commands + test execution (skipped if `test_enabled: false`)
+
+### Typecheck
+
+Node only, opt-in with `typecheck_enabled: true`. A separate **Typecheck (node)** job runs `typecheck_command` (default `tsc --noEmit`), so a type error fails the pull request. It runs in parallel with Lint and Test, so it adds no wall time unless it is the slowest job. It installs like Lint, `node_modules_cache` included, so a command that needs generated code (Prisma client, framework route types) works when that code is generated on install or by the command itself (e.g. `next typegen && tsc`).
+
+Callers that don't opt in see one extra **skipped** check, `Typecheck (<language>)`.
 
 ### Test sharding
 
