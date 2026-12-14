@@ -623,7 +623,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows/.github/actions/setup-node-project@ci/eng-4511-setup-node-project
+        uses: NeuralTrust/workflows/.github/actions/setup-node-project@main
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -759,7 +759,7 @@ jobs:
           fi
 
       - name: Set up Node project
-        uses: NeuralTrust/workflows/.github/actions/setup-node-project@ci/eng-4511-setup-node-project
+        uses: NeuralTrust/workflows/.github/actions/setup-node-project@main
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -1133,7 +1133,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows/.github/actions/setup-node-project@ci/eng-4511-setup-node-project
+        uses: NeuralTrust/workflows/.github/actions/setup-node-project@main
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -1403,7 +1403,7 @@ jobs:
 
       # Merge commands such as `vitest --merge-reports` need the project's deps.
       - name: Set up Node project
-        uses: NeuralTrust/workflows/.github/actions/setup-node-project@ci/eng-4511-setup-node-project
+        uses: NeuralTrust/workflows/.github/actions/setup-node-project@main
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
