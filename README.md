@@ -1091,7 +1091,8 @@ Python library repos follow a slightly different pattern from Docker-based servi
 
 ```
 ┌──────────────┐     ┌──────────────────────────────────────────────────────┐
-│ Push develop │────▶│ publish-dev.yml → python-publish → DEV AR registry   │
+│ Push develop │────▶│ publish-dev.yml → python-publish (dev_version: true) │
+│              │     │ → DEV AR registry as X.Y.(Z+1).dev<run number>       │
 └──────────────┘     └──────────────────────────────────────────────────────┘
 
 ┌──────────────┐     ┌──────────────────────────────────────────────────────┐
@@ -1118,6 +1119,7 @@ Python library repos follow a slightly different pattern from Docker-based servi
 | `ar_location` | No | `europe-west1` | Artifact Registry location |
 | `ar_repository` | No | `nt-python` | Artifact Registry Python repository name |
 | `working_directory` | No | `.` | Working directory containing `pyproject.toml` |
+| `dev_version` | No | `false` | Publish `X.Y.(Z+1).dev<run number>` instead of the `X.Y.Z` in `pyproject.toml`. Set it in `publish-dev.yml`: the registry rejects a version it already holds, so publishing the unchanged release version from every `develop` push fails after the first. Dev builds are pre-releases, so `pip` installs them only with `--pre` or an exact pin |
 
 ### Secrets
 
