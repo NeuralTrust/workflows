@@ -24,6 +24,12 @@
 #       secrets:
 #         WIF_PROVIDER: ${{ secrets.WIF_PROVIDER }}
 #         WIF_SERVICE_ACCOUNT: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+#
+# Continuous dev publishes (e.g. on every push to develop) set `dev_version: true`.
+# A registry rejects a version it already holds, so the X.Y.Z in pyproject.toml is
+# published as X.Y.(Z+1).dev<run number> instead: unique per run, newer than the
+# last release, and a pre-release that pip only installs when asked to (`--pre` or
+# an exact pin). Releases leave it off and publish pyproject.toml's version as is.
 # ==============================================================================
 
 name: Python Publish
@@ -60,6 +66,11 @@ on:
         required: false
         type: string
         default: '.'
+      dev_version:
+        description: 'Publish X.Y.(Z+1).dev<run number> instead of the X.Y.Z in pyproject.toml (for continuous dev publishes)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       WIF_PROVIDER:
         required: true
@@ -105,6 +116,35 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
+      - name: Install poetry
+        if: inputs.build_tool == 'poetry'
+        run: uv pip install --system poetry
+
+      - name: Set dev version
+        if: inputs.dev_version
+        id: dev_version
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_TOOL: ${{ inputs.build_tool }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$BUILD_TOOL" = "poetry" ]; then
+            BASE=$(poetry version -s)
+          else
+            BASE=$(uv version --short)
+          fi
+          if ! [[ "$BASE" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::dev_version needs a plain X.Y.Z version in pyproject.toml, found '${BASE}'"
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1)).dev${RUN_NUMBER}"
+          if [ "$BUILD_TOOL" = "poetry" ]; then
+            poetry version "$VERSION"
+          else
+            uv version "$VERSION" --frozen
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       # ==================================================================
       # uv: build + publish
       # ==================================================================
@@ -125,10 +165,6 @@ jobs:
       # ==================================================================
       # poetry: build + publish
       # ==================================================================
-      - name: Install poetry
-        if: inputs.build_tool == 'poetry'
-        run: uv pip install --system poetry
-
       - name: Build and publish to Artifact Registry (poetry)
         if: inputs.build_tool == 'poetry'
         working-directory: ${{ inputs.working_directory }}
@@ -144,6 +180,8 @@ jobs:
       # Summary
       # ==================================================================
       - name: Summary
+        env:
+          DEV_VERSION: ${{ steps.dev_version.outputs.version }}
         run: |
           REGISTRY="https://${{ inputs.ar_location }}-python.pkg.dev/${{ inputs.gcp_project_id }}/${{ inputs.ar_repository }}/"
           {
@@ -153,4 +191,7 @@ jobs:
             echo "- **Python:** \`${{ inputs.python_version }}\`"
             echo "- **Registry:** \`${REGISTRY}\`"
             echo "- **Tag:** \`${GITHUB_REF_NAME}\`"
+            if [ -n "$DEV_VERSION" ]; then
+              echo "- **Dev version:** \`${DEV_VERSION}\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
