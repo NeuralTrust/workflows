@@ -727,7 +727,7 @@ Node only. With `test_shards` above 1, the Test job runs as that many parallel j
 
 ### node_modules cache
 
-Node only, opt-in with `node_modules_cache: true`. The Lint, Test (every shard) and Test reports jobs install through the [`setup-node-deps`](.github/actions/setup-node-deps/action.yml) composite action:
+Node only, opt-in with `node_modules_cache: true`. Every Node job (Lint, Typecheck, Test on every shard, Test reports) sets up through the [`setup-node-project`](.github/actions/setup-node-project/action.yml) composite action, which installs through [`setup-node-deps`](.github/actions/setup-node-deps/action.yml) when the cache is on:
 
 - It restores `working_directory/node_modules` from the Actions cache when the key matches exactly. The key covers OS, runner image, CPU architecture, Node major, package manager, working directory, and a hash of the lockfile, `package.json`, `.npmrc` and `pnpm-workspace.yaml` (when present) plus `node_modules_cache_extra_key_files`. There are no partial matches, so a restore is always what a fresh install of the same files would produce.
 - On a miss it runs `npm ci` / `pnpm install --frozen-lockfile` and saves the result. Parallel jobs that miss together race to save; the first one wins.
