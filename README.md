@@ -127,6 +127,11 @@ pull request that brings them back; merge it with a merge commit as well.
 |----------|-------------|
 | [`build-push-image.yml`](#build--push-image) | Standalone Docker build + push (for advanced composition) |
 
+| Composite action | Description |
+|------------------|-------------|
+| [`setup-node-project`](.github/actions/setup-node-project/action.yml) | pnpm (when used) + Node + dependencies, with an optional `node_modules` cache. One step for every Node job |
+| [`setup-node-deps`](.github/actions/setup-node-deps/action.yml) | Only the cached `node_modules` install, for a job that sets up Node itself |
+
 ---
 
 ## Which Release Workflow Should I Use?

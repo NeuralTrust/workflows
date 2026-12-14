@@ -1,0 +1,114 @@
+# ==============================================================================
+# Composite Action: Set up a Node project
+# ==============================================================================
+# Everything a Node job needs before its own command: pnpm (when used), Node,
+# and the project's dependencies. Installs with `npm ci` / `pnpm install
+# --frozen-lockfile`, or, with node-modules-cache, through setup-node-deps
+# (node_modules restored from the Actions cache, installed and saved only on a
+# miss).
+#
+# Without node-modules-cache, setup-node caches the package manager's store
+# instead. With it, that store cache is off: a node_modules hit never needs it.
+#
+# Usage:
+#   - name: Set up Node project
+#     uses: NeuralTrust/workflows/.github/actions/setup-node-project@main
+#     with:
+#       node-version-file: .nvmrc
+#       package-manager: npm
+#       node-modules-cache: 'true'
+#       extra-key-files: prisma/schema.prisma
+# ==============================================================================
+
+name: 'Set up Node project'
+description: 'Set up pnpm (when used) and Node, then install dependencies, optionally with a node_modules cache'
+
+inputs:
+  node-version:
+    description: 'Node version; wins over node-version-file when both are set'
+    required: false
+    default: ''
+  node-version-file:
+    description: 'File to read the Node version from (e.g. .nvmrc), relative to the repository root'
+    required: false
+    default: ''
+  package-manager:
+    description: 'npm or pnpm'
+    required: false
+    default: 'npm'
+  pnpm-version:
+    description: 'pnpm version; empty reads the packageManager field of working-directory/package.json'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Directory holding package.json and the lockfile'
+    required: false
+    default: '.'
+  node-modules-cache:
+    description: "'true' restores node_modules from the Actions cache (setup-node-deps) instead of always installing"
+    required: false
+    default: 'false'
+  extra-key-files:
+    description: 'With node-modules-cache: files hashed into the cache key on top of the lockfile, one per line, relative to working-directory'
+    required: false
+    default: ''
+
+outputs:
+  cache-hit:
+    description: "'true' when node_modules came from the cache"
+    value: ${{ steps.deps.outputs.cache-hit || 'false' }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate package manager
+      shell: bash
+      env:
+        PACKAGE_MANAGER: ${{ inputs.package-manager }}
+      run: |
+        case "$PACKAGE_MANAGER" in
+          npm|pnpm) ;;
+          *) echo "::error::package-manager must be npm or pnpm, got '$PACKAGE_MANAGER'."; exit 1 ;;
+        esac
+
+    # pnpm must be on PATH before setup-node can cache its store.
+    - name: Set up pnpm
+      if: inputs.package-manager == 'pnpm'
+      uses: pnpm/action-setup@v6
+      with:
+        version: ${{ inputs.pnpm-version }}
+        package_json_file: ${{ inputs.working-directory }}/package.json
+
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version-file }}
+        # A node_modules cache hit never needs the package manager's store cache.
+        # package-manager-cache stops setup-node from turning it back on from
+        # package.json's packageManager field (true is setup-node's default).
+        cache: ${{ inputs.node-modules-cache != 'true' && inputs.package-manager || '' }}
+        package-manager-cache: ${{ inputs.node-modules-cache != 'true' }}
+        cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
+
+    - name: Install Node dependencies
+      if: inputs.node-modules-cache != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PACKAGE_MANAGER: ${{ inputs.package-manager }}
+      run: |
+        if [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+          pnpm install --frozen-lockfile
+        else
+          npm ci
+        fi
+
+    - name: Install Node dependencies (cached node_modules)
+      id: deps
+      if: inputs.node-modules-cache == 'true'
+      uses: NeuralTrust/workflows/.github/actions/setup-node-deps@main
+      with:
+        working-directory: ${{ inputs.working-directory }}
+        package-manager: ${{ inputs.package-manager }}
+        extra-key-files: ${{ inputs.extra-key-files }}
