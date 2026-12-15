@@ -79,9 +79,10 @@ runs:
       id: app
       if: steps.scope.outputs.has_app == 'true'
       continue-on-error: true
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
-        app-id: ${{ inputs.app_id }}
+        # client-id replaces the deprecated app-id and takes the numeric App id too.
+        client-id: ${{ inputs.app_id }}
         private-key: ${{ inputs.private_key }}
         owner: ${{ github.repository_owner }}
         repositories: ${{ steps.scope.outputs.repositories }}

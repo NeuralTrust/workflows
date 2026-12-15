@@ -346,9 +346,9 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.AGENTS_HUB_APP_ID }}
+          client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
           owner: NeuralTrust
           repositories: agents-hub
@@ -483,9 +483,9 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.AGENTS_HUB_APP_ID }}
+          client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
           owner: NeuralTrust
           repositories: agents-hub
@@ -638,9 +638,9 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.AGENTS_HUB_APP_ID }}
+          client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
           owner: NeuralTrust
           repositories: agents-hub
