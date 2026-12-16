@@ -1353,8 +1353,10 @@ jobs:
       expected_version: ${{ github.sha }}
       e2e_tests_channel: prod
       image_tag: latest
+    # Cloudflare Zero Trust team name: the org or repo variable CLOUDFLARE_WARP_TEAM.
     secrets:
-      TWINGATE_SERVICE_KEY: ${{ secrets.TWINGATE_SERVICE_KEY }}
+      CLOUDFLARE_WARP_CLIENT_ID: ${{ secrets.CLOUDFLARE_WARP_CLIENT_ID }}
+      CLOUDFLARE_WARP_CLIENT_SECRET: ${{ secrets.CLOUDFLARE_WARP_CLIENT_SECRET }}
       ALLURE_USER: ${{ secrets.ALLURE_USER }}
       ALLURE_PASS: ${{ secrets.ALLURE_PASS }}
       DEV_WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
@@ -1376,8 +1378,8 @@ with:
 
 | Runner | Use case |
 |--------|----------|
-| `ubuntu-latest` (default) | Public/Twingate URLs — connects via Twingate before tests |
-| `arc-runner-medium` | In-cluster URLs (k8s service DNS) — Twingate disabled automatically |
+| `ubuntu-latest` (default) | Public and private URLs — connects Cloudflare WARP before tests |
+| `arc-runner-medium` | In-cluster URLs (k8s service DNS) — WARP skipped automatically |
 
 ### Inputs
 
@@ -1390,7 +1392,7 @@ with:
 | `e2e_tests_channel` | No | `prod` | `prod` = stable tests (prod registry) · `develop` = experimental tests (dev registry) |
 | `image_tag` | No | `latest` | `e2e-tests` image tag in Artifact Registry |
 | `runner` | No | `ubuntu-latest` | GitHub Actions runner label |
-| `twingate_enabled` | No | `true` | Connect Twingate before tests (ignored on ARC runners) |
+| `twingate_enabled` | No | `true` | Connect Cloudflare WARP before tests (ignored on ARC runners). The input keeps its old name |
 | `grep` | No | — | Playwright `--grep` filter (empty = service default) |
 | `allure_project` | No | `service` | Allure `project_id` |
 | `e2e_run_enabled` | No | `true` | Run tests (`false` = list only) |
@@ -1411,7 +1413,7 @@ with:
 | `DEV_WIF_SERVICE_ACCOUNT` | Yes (or `WIF_SERVICE_ACCOUNT`) | Dev GCP service account email |
 | `PROD_WIF_PROVIDER` / `PROD_WIF_SERVICE_ACCOUNT` | No | Deprecated and ignored. The prod release SA is only mintable from allowlisted repos on `main` / `v*` tags, and E2E runs on any ref |
 | `WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT` | No | Deprecated fallback when channel-specific WIF is omitted |
-| `TWINGATE_SERVICE_KEY` | No | Twingate service key (public runners) |
+| `CLOUDFLARE_WARP_CLIENT_ID` / `CLOUDFLARE_WARP_CLIENT_SECRET` | No | Service token for headless Cloudflare WARP (public runners). The team name comes from the variable `CLOUDFLARE_WARP_TEAM`. Without them, private URLs do not resolve |
 | `E2E_SECRETS_JSON` | No | JSON map of `E2E_*` env vars (overrides individual secrets) |
 | `E2E_USER`, `E2E_PASSWORD`, etc. | No | Individual E2E credentials when not using `E2E_SECRETS_JSON` |
 
