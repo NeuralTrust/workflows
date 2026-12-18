@@ -4,7 +4,8 @@
 # Two checks on pull requests that bring new code:
 #
 #   - confidentiality: one Claude call (Haiku 5.5 by default) over the full PR
-#                      diff, commit messages, title and body, with no tools.
+#                      diff, commit messages, branch name, title and body,
+#                      with no tools.
 #                      Returns {verdict, findings[]}. Meant to be a REQUIRED
 #                      check. Fails closed: any error, missing secret, fork PR
 #                      or unexpected event is red. `mode: warn` only turns
@@ -388,11 +389,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Collect diff, commits, title and body
+      - name: Collect diff, commits, branch, title and body
         if: steps.secrets.outcome == 'success'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
@@ -403,6 +405,7 @@ jobs:
           # let a leak from an earlier push pass once a later push lands.
           git -C pr diff --no-color --no-ext-diff "${BASE_SHA}...${HEAD_SHA}" > "$out/diff.patch"
           git -C pr log --format='commit %H%n%B' "${BASE_SHA}..${HEAD_SHA}" > "$out/commits.txt"
+          printf '%s' "$HEAD_REF" > "$out/branch.txt"
           printf '%s' "$PR_TITLE" > "$out/title.txt"
           printf '%s' "$PR_BODY" > "$out/body.txt"
           echo "diff: $(wc -l < "$out/diff.patch") lines, commits: $(grep -c '^commit ' "$out/commits.txt" || true)"
@@ -426,11 +429,17 @@ jobs:
           [ "$MODE" = "warn" ] && level=warning
           private=()
           [ "$REPO_PRIVATE" = "true" ] && private=(--private)
+          script="$RUNNER_TEMP/agents-hub/plugins/review/scripts/confidentiality.py"
+          # The branch name is public once pushed, and tracker integrations
+          # name branches after the issue title. Plugin tags before it was
+          # reviewed reject the flag, so pass it only when the script takes it.
+          branch=()
+          grep -q -- '"--branch"' "$script" && branch=(--branch "$out/branch.txt")
           uv run --quiet --no-project --python 3.12 --with anthropic==2.10.0 \
-            "$RUNNER_TEMP/agents-hub/plugins/review/scripts/confidentiality.py" \
+            "$script" \
             --diff "$out/diff.patch" --commits "$out/commits.txt" \
             --title "$out/title.txt" --body "$out/body.txt" \
-            --level "$level" "${private[@]}"
+            "${branch[@]}" --level "$level" "${private[@]}"
           code=$?
           # 0 = clean, 10 = findings; anything else (including a crash or a
           # failed install) means no review ran.
